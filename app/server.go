@@ -15,6 +15,8 @@ func handleClient(conn net.Conn, store *Store) {
 	defer conn.Close()
 	reader := bufio.NewReader(conn)
 	var queued [][]string
+	var watch transactionWatch
+	defer store.Unwatch(&watch)
 
 	for {
 		args, err := parseCommand(reader)
@@ -29,6 +31,15 @@ func handleClient(conn net.Conn, store *Store) {
 		}
 		name := strings.ToLower(args[0])
 		switch name {
+		case "watch":
+			if len(args) < 2 {
+				writeArgumentError(conn, name)
+			} else if queued != nil {
+				writeError(conn, "WATCH inside MULTI is not allowed")
+			} else {
+				store.Watch(&watch, args[1:])
+				writeSimpleString(conn, "OK")
+			}
 		case "multi":
 			if len(args) != 1 {
 				writeArgumentError(conn, name)
@@ -48,9 +59,10 @@ func handleClient(conn net.Conn, store *Store) {
 				continue
 			}
 			if name == "discard" {
+				store.Unwatch(&watch)
 				writeSimpleString(conn, "OK")
 			} else {
-				_, _ = io.WriteString(conn, store.Exec(queued))
+				_, _ = io.WriteString(conn, store.Exec(queued, &watch))
 			}
 			queued = nil
 		default:
@@ -58,6 +70,9 @@ func handleClient(conn net.Conn, store *Store) {
 				queued = append(queued, args)
 				writeSimpleString(conn, "QUEUED")
 				continue
+			}
+			if name == "unwatch" && len(args) == 1 {
+				store.Unwatch(&watch)
 			}
 			executeCommand(conn, store, args)
 		}
@@ -67,6 +82,13 @@ func handleClient(conn net.Conn, store *Store) {
 func executeCommand(w io.Writer, store *Store, args []string) {
 	name := strings.ToLower(args[0])
 	switch name {
+	case "unwatch":
+		// EXEC clears the watches before running queued commands.
+		if len(args) != 1 {
+			writeArgumentError(w, name)
+			return
+		}
+		writeSimpleString(w, "OK")
 	case "ping":
 		writeSimpleString(w, "PONG")
 	case "echo":

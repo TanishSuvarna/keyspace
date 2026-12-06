@@ -17,6 +17,8 @@ const (
 	cmdGet
 	cmdIncr
 	cmdExec
+	cmdWatch
+	cmdUnwatch
 	cmdType
 	cmdXAdd
 	cmdXRange
@@ -69,6 +71,7 @@ type command struct {
 	count   int
 	ttl     time.Duration
 	queued  [][]string
+	watch   *transactionWatch
 	reply   chan reply
 }
 
@@ -86,6 +89,7 @@ type storeState struct {
 	streams       map[string][]streamEntry
 	blocked       []command
 	streamWaiters []command
+	watchers      map[string]map[*transactionWatch]struct{}
 }
 
 func NewStore(cleanupInterval time.Duration) *Store {
@@ -96,9 +100,10 @@ func NewStore(cleanupInterval time.Duration) *Store {
 
 func (s *Store) loop(cleanupInterval time.Duration) {
 	state := storeState{
-		strings: make(map[string]entry),
-		lists:   make(map[string][]string),
-		streams: make(map[string][]streamEntry),
+		strings:  make(map[string]entry),
+		lists:    make(map[string][]string),
+		streams:  make(map[string][]streamEntry),
+		watchers: make(map[string]map[*transactionWatch]struct{}),
 	}
 	ticker := time.NewTicker(cleanupInterval)
 	defer ticker.Stop()
@@ -122,6 +127,7 @@ func (s *storeState) execute(cmd command) {
 		}
 		delete(s.streams, cmd.key)
 		s.strings[cmd.key] = item
+		s.markKeyModified(cmd.key)
 		cmd.reply <- reply{ok: true}
 	case cmdGet:
 		item, ok := s.liveString(cmd.key)
@@ -129,6 +135,10 @@ func (s *storeState) execute(cmd command) {
 	case cmdIncr:
 		cmd.reply <- s.incrementString(cmd.key)
 	case cmdExec:
+		if s.checkAndClearWatch(cmd.watch) {
+			cmd.reply <- reply{val: "*-1\r\n"}
+			return
+		}
 		var response strings.Builder
 		_, _ = fmt.Fprintf(&response, "*%d\r\n", len(cmd.queued))
 		store := &Store{direct: s}
@@ -136,6 +146,12 @@ func (s *storeState) execute(cmd command) {
 			executeCommand(&response, store, args)
 		}
 		cmd.reply <- reply{val: response.String()}
+	case cmdWatch:
+		s.watchKeys(cmd.watch, cmd.keys)
+		cmd.reply <- reply{}
+	case cmdUnwatch:
+		s.clearWatch(cmd.watch)
+		cmd.reply <- reply{}
 	case cmdType:
 		cmd.reply <- reply{val: s.keyType(cmd.key)}
 	case cmdXAdd:
@@ -195,6 +211,7 @@ func (s *storeState) liveString(key string) (entry, bool) {
 	item, ok := s.strings[key]
 	if ok && item.expired(time.Now()) {
 		delete(s.strings, key)
+		s.markKeyModified(key)
 		return entry{}, false
 	}
 	return item, ok
@@ -218,6 +235,7 @@ func (s *storeState) incrementString(key string) reply {
 	value++
 	item.val = strconv.FormatInt(value, 10)
 	s.strings[key] = item
+	s.markKeyModified(key)
 	return reply{integer: value}
 }
 
@@ -266,6 +284,7 @@ func (s *storeState) appendStream(cmd command) reply {
 		return reply{err: "ERR The ID specified in XADD is equal or smaller than the target stream top item"}
 	}
 	s.streams[cmd.key] = append(entries, streamEntry{id: id, fields: slices.Clone(cmd.values)})
+	s.markKeyModified(cmd.key)
 	return reply{val: id.String()}
 }
 
@@ -327,6 +346,7 @@ func (s *storeState) expireStrings(now time.Time) {
 	for key, item := range s.strings {
 		if item.expired(now) {
 			delete(s.strings, key)
+			s.markKeyModified(key)
 		}
 	}
 }
@@ -362,6 +382,7 @@ func (s *storeState) popList(key string, count int) []string {
 	} else {
 		s.lists[key] = list[count:]
 	}
+	s.markKeyModified(key)
 	return values
 }
 
@@ -381,6 +402,7 @@ func (s *storeState) blockingPop(cmd command) {
 }
 
 func (s *storeState) finishPush(cmd command) {
+	s.markKeyModified(cmd.key)
 	// Report the length before any blocked clients consume the pushed items.
 	cmd.reply <- reply{length: len(s.lists[cmd.key])}
 	s.blocked = slices.DeleteFunc(s.blocked, func(waiter command) bool {
@@ -419,8 +441,8 @@ func (s *Store) request(cmd command) reply {
 	return <-cmd.reply
 }
 
-func (s *Store) Exec(queued [][]string) string {
-	return s.request(command{kind: cmdExec, queued: queued}).val
+func (s *Store) Exec(queued [][]string, watch *transactionWatch) string {
+	return s.request(command{kind: cmdExec, queued: queued, watch: watch}).val
 }
 
 func (s *Store) Set(key, val string, ttl time.Duration) {
