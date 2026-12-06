@@ -1,10 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -14,6 +16,7 @@ const (
 	cmdSet cmdKind = iota
 	cmdGet
 	cmdIncr
+	cmdExec
 	cmdType
 	cmdXAdd
 	cmdXRange
@@ -65,12 +68,15 @@ type command struct {
 	stop    int
 	count   int
 	ttl     time.Duration
+	queued  [][]string
 	reply   chan reply
 }
 
 // Store serializes access to the in-memory data through its command channel.
 type Store struct {
 	cmds chan command
+	// direct is only used while executing a transaction on the store goroutine.
+	direct *storeState
 }
 
 // Only Store.loop accesses this state.
@@ -122,6 +128,14 @@ func (s *storeState) execute(cmd command) {
 		cmd.reply <- reply{val: item.val, ok: ok}
 	case cmdIncr:
 		cmd.reply <- s.incrementString(cmd.key)
+	case cmdExec:
+		var response strings.Builder
+		_, _ = fmt.Fprintf(&response, "*%d\r\n", len(cmd.queued))
+		store := &Store{direct: s}
+		for _, args := range cmd.queued {
+			executeCommand(&response, store, args)
+		}
+		cmd.reply <- reply{val: response.String()}
 	case cmdType:
 		cmd.reply <- reply{val: s.keyType(cmd.key)}
 	case cmdXAdd:
@@ -358,6 +372,10 @@ func (s *storeState) blockingPop(cmd command) {
 			return
 		}
 	}
+	if !cmd.block {
+		cmd.reply <- reply{}
+		return
+	}
 	// Keep the list check and queue registration in the same store turn.
 	s.blocked = append(s.blocked, cmd)
 }
@@ -393,8 +411,16 @@ func expireWaiter(waiters []command, result chan reply) []command {
 
 func (s *Store) request(cmd command) reply {
 	cmd.reply = make(chan reply, 1)
-	s.cmds <- cmd
+	if s.direct != nil {
+		s.direct.execute(cmd)
+	} else {
+		s.cmds <- cmd
+	}
 	return <-cmd.reply
+}
+
+func (s *Store) Exec(queued [][]string) string {
+	return s.request(command{kind: cmdExec, queued: queued}).val
 }
 
 func (s *Store) Set(key, val string, ttl time.Duration) {
@@ -454,10 +480,15 @@ func (s *Store) LPop(key string, count int) ([]string, bool) {
 }
 
 func (s *Store) BLPop(keys []string, timeout time.Duration) []string {
-	return s.waitForReply(command{kind: cmdBLPop, keys: keys}, cmdBLPopTimeout, timeout).values
+	return s.waitForReply(command{kind: cmdBLPop, keys: keys, block: true}, cmdBLPopTimeout, timeout).values
 }
 
 func (s *Store) waitForReply(cmd command, timeoutKind cmdKind, timeout time.Duration) reply {
+	if s.direct != nil {
+		// A blocking command in EXEC checks for data and replies immediately.
+		cmd.block = false
+		return s.request(cmd)
+	}
 	cmd.reply = make(chan reply, 1)
 	s.cmds <- cmd
 	if timeout == 0 {

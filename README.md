@@ -18,6 +18,7 @@ You can also run `./your_program.sh` from a Unix shell.
 | --- | --- |
 | Connection | `PING`, `ECHO` |
 | Strings | `SET` with optional `EX` or `PX`, `GET`, and `INCR` for integer values. `INCR` initializes missing keys to `1` and rejects invalid values. |
+| Transactions | `MULTI` starts queueing commands on the current connection. `EXEC` runs the queue in order. `DISCARD` clears the queue without executing it. |
 | Key inspection | `TYPE` returns `string`, `stream`, or `none`. |
 | Streams | `XADD` accepts explicit or generated IDs. `XRANGE` reads entries between inclusive bounds, including `-` and `+`. `XREAD [BLOCK milliseconds] STREAMS key [key ...] id [id ...]` reads entries strictly after each stream's ID. With `BLOCK`, use `$` to wait for entries added after the read starts. |
 | Lists | `LPUSH`, `RPUSH`, `LRANGE`, `LLEN`, `LPOP` with optional count |

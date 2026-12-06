@@ -14,6 +14,7 @@ import (
 func handleClient(conn net.Conn, store *Store) {
 	defer conn.Close()
 	reader := bufio.NewReader(conn)
+	var queued [][]string
 
 	for {
 		args, err := parseCommand(reader)
@@ -23,7 +24,41 @@ func handleClient(conn net.Conn, store *Store) {
 			}
 			return
 		}
-		if len(args) > 0 {
+		if len(args) == 0 {
+			continue
+		}
+		name := strings.ToLower(args[0])
+		switch name {
+		case "multi":
+			if len(args) != 1 {
+				writeArgumentError(conn, name)
+			} else if queued != nil {
+				writeError(conn, "MULTI calls can not be nested")
+			} else {
+				queued = make([][]string, 0)
+				writeSimpleString(conn, "OK")
+			}
+		case "exec", "discard":
+			if len(args) != 1 {
+				writeArgumentError(conn, name)
+				continue
+			}
+			if queued == nil {
+				writeError(conn, strings.ToUpper(name)+" without MULTI")
+				continue
+			}
+			if name == "discard" {
+				writeSimpleString(conn, "OK")
+			} else {
+				_, _ = io.WriteString(conn, store.Exec(queued))
+			}
+			queued = nil
+		default:
+			if queued != nil {
+				queued = append(queued, args)
+				writeSimpleString(conn, "QUEUED")
+				continue
+			}
 			executeCommand(conn, store, args)
 		}
 	}
@@ -35,9 +70,11 @@ func executeCommand(w io.Writer, store *Store, args []string) {
 	case "ping":
 		writeSimpleString(w, "PONG")
 	case "echo":
-		if len(args) >= 2 {
-			writeBulkString(w, args[1])
+		if len(args) < 2 {
+			writeArgumentError(w, name)
+			return
 		}
+		writeBulkString(w, args[1])
 	case "set":
 		handleSet(w, store, args)
 	case "get":
@@ -97,6 +134,8 @@ func executeCommand(w io.Writer, store *Store, args []string) {
 		handleLPop(w, store, args)
 	case "blpop":
 		handleBLPop(w, store, args)
+	default:
+		writeError(w, "unknown command")
 	}
 }
 
