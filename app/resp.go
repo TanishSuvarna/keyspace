@@ -18,6 +18,8 @@ func readLine(reader *bufio.Reader) (string, error) {
 	return strings.TrimSuffix(line, "\r\n"), nil
 }
 
+// parseCommand consumes one RESP or inline command. The buffered reader retains
+// any bytes already fetched for later commands on the same connection.
 func parseCommand(reader *bufio.Reader) ([]string, error) {
 	header, err := readLine(reader)
 	if err != nil {
@@ -50,6 +52,7 @@ func parseCommand(reader *bufio.Reader) ([]string, error) {
 			return nil, fmt.Errorf("invalid bulk string length: %q", bulkHeader)
 		}
 
+		// A TCP read can return only part of a bulk string.
 		buf := make([]byte, byteLen)
 		if _, err := io.ReadFull(reader, buf); err != nil {
 			return nil, err
@@ -74,13 +77,18 @@ func writeBulkString(w io.Writer, value string) {
 	_, _ = fmt.Fprintf(w, "$%d\r\n%s\r\n", len(value), value)
 }
 
-func writeArray(w io.Writer, values []string) {
+func writeArray(w io.Writer, values []string) error {
+	_, err := io.WriteString(w, encodeArray(values))
+	return err
+}
+
+func encodeArray(values []string) string {
 	var response strings.Builder
 	_, _ = fmt.Fprintf(&response, "*%d\r\n", len(values))
 	for _, value := range values {
 		writeBulkString(&response, value)
 	}
-	_, _ = io.WriteString(w, response.String())
+	return response.String()
 }
 
 func writeStreamEntries(w io.Writer, entries []streamEntry) {

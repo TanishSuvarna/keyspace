@@ -10,14 +10,14 @@ import (
 )
 
 type streamID struct {
-	milliseconds uint64
-	sequence     uint64
+	milliseconds uint64 // Time component, compared first when ordering entries.
+	sequence     uint64 // Orders entries with the same time component.
 }
 
 type streamCursor struct {
 	key         string
-	after       streamID
-	startAtTail bool
+	after       streamID // XREAD only returns entries with IDs greater than this.
+	startAtTail bool     // Resolve $ to the current tail in the store before waiting.
 }
 
 type streamRead struct {

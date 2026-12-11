@@ -1,6 +1,6 @@
 # Redis in Go
 
-An in-memory Redis server written in Go. It listens on TCP port `6379` and handles each connection in its own goroutine.
+An in-memory Redis server written in Go. It listens on TCP port `6379` by default and handles each connection in its own goroutine.
 
 ## Run locally
 
@@ -12,11 +12,31 @@ go run ./app
 
 You can also run `./your_program.sh` from a Unix shell.
 
+To start a second instance, open another terminal and choose a different port.
+
+```sh
+go run ./app --port 6380
+```
+
+To configure the second instance as a replica, specify the upstream address.
+
+```sh
+go run ./app --port 6380 --replicaof "localhost 6379"
+```
+
+`INFO replication` reports `role:slave` for that instance. It opens an upstream connection and sends `PING`, two `REPLCONF` commands, and `PSYNC ? -1`. The primary replies with `PONG`, `OK` for each `REPLCONF`, and `FULLRESYNC` with its replication ID and offset, followed by an empty RDB snapshot. The replica consumes the empty snapshot and applies streamed `SET` commands over the same connection. When a client calls `WAIT` and needs more acknowledgements, the primary can request replica offsets with `REPLCONF GETACK *`.
+
+## Backlog
+
+- Cancel blocked reads and remove their waiters when a client disconnects, including `XREAD BLOCK 0`.
+
 ## Implemented commands
 
 | Feature | Commands |
 | --- | --- |
 | Connection | `PING`, `ECHO` |
+| Server information | `INFO replication` reports the server's role and, on a primary, its replication ID and offset. |
+| Replication | `WAIT replicas milliseconds` reports how many replicas have acknowledged the client's latest replicated `SET`. |
 | Strings | `SET` with optional `EX` or `PX`, `GET`, and `INCR` for integer values. `INCR` initializes missing keys to `1` and rejects invalid values. |
 | Transactions | `MULTI` starts queueing commands. `EXEC` runs the queue and `DISCARD` drops it. `WATCH` makes `EXEC` conditional on keys staying unchanged, and `UNWATCH` clears the current connection's watches. |
 | Key inspection | `TYPE` returns `string`, `stream`, or `none`. |

@@ -13,7 +13,10 @@ import (
 
 func handleClient(conn net.Conn, store *Store) {
 	defer conn.Close()
+	var writeOffset int64
+	store = &Store{cmds: store.cmds, writeOffset: &writeOffset}
 	reader := bufio.NewReader(conn)
+	// A nil queue means ordinary command processing. MULTI starts an empty queue.
 	var queued [][]string
 	var watch transactionWatch
 	defer store.Unwatch(&watch)
@@ -31,6 +34,14 @@ func handleClient(conn net.Conn, store *Store) {
 		}
 		name := strings.ToLower(args[0])
 		switch name {
+		case "psync":
+			if queued != nil {
+				writeError(conn, "PSYNC inside MULTI is not allowed")
+				continue
+			}
+			if handlePSync(conn, reader, store, args) {
+				return
+			}
 		case "watch":
 			if len(args) < 2 {
 				writeArgumentError(conn, name)
@@ -79,6 +90,7 @@ func handleClient(conn net.Conn, store *Store) {
 	}
 }
 
+// executeCommand writes a RESP result to the client socket or the EXEC buffer.
 func executeCommand(w io.Writer, store *Store, args []string) {
 	name := strings.ToLower(args[0])
 	switch name {
@@ -91,6 +103,12 @@ func executeCommand(w io.Writer, store *Store, args []string) {
 		writeSimpleString(w, "OK")
 	case "ping":
 		writeSimpleString(w, "PONG")
+	case "wait":
+		handleWait(w, store, args)
+	case "replconf":
+		writeSimpleString(w, "OK")
+	case "info":
+		handleInfo(w, store, args)
 	case "echo":
 		if len(args) < 2 {
 			writeArgumentError(w, name)
@@ -161,6 +179,28 @@ func executeCommand(w io.Writer, store *Store, args []string) {
 	}
 }
 
+func handleInfo(w io.Writer, store *Store, args []string) {
+	if len(args) > 2 {
+		writeArgumentError(w, "info")
+		return
+	}
+	if len(args) == 2 {
+		switch strings.ToLower(args[1]) {
+		case "replication", "default", "all", "everything":
+		default:
+			writeBulkString(w, "")
+			return
+		}
+	}
+	replication := store.ReplicationInfo()
+	info := "# Replication\r\nrole:" + replication.role + "\r\n"
+	if replication.id != "" {
+		info += fmt.Sprintf("master_replid:%s\r\nmaster_repl_offset:%d\r\n", replication.id, replication.offset)
+	}
+	writeBulkString(w, info)
+}
+
+// Replication passes io.Discard so SET can update the store without replying.
 func handleSet(w io.Writer, store *Store, args []string) {
 	if len(args) < 3 {
 		writeArgumentError(w, "set")
@@ -171,7 +211,7 @@ func handleSet(w io.Writer, store *Store, args []string) {
 		writeError(w, err.Error())
 		return
 	}
-	store.Set(args[1], args[2], ttl)
+	store.Set(args[1], args[2], ttl, args[3:]...)
 	writeSimpleString(w, "OK")
 }
 

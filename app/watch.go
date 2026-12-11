@@ -2,8 +2,8 @@ package main
 
 // Each connection has one watch. Only the store goroutine accesses its fields.
 type transactionWatch struct {
-	keys  map[string]struct{}
-	dirty bool
+	keys  map[string]struct{} // Set of keys this connection depends on.
+	dirty bool                // A watched key changed or expired since registration.
 }
 
 func (s *Store) Watch(watch *transactionWatch, keys []string) {

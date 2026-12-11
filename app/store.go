@@ -15,6 +15,12 @@ type cmdKind int
 const (
 	cmdSet cmdKind = iota
 	cmdGet
+	cmdReplicationInfo
+	cmdRegisterReplica
+	cmdRemoveReplica
+	cmdReplicaAck
+	cmdWait
+	cmdWaitTimeout
 	cmdIncr
 	cmdExec
 	cmdWatch
@@ -35,75 +41,87 @@ const (
 
 type entry struct {
 	val       string
-	expiresAt time.Time
+	expiresAt time.Time // Zero means the key has no expiry.
 }
 
+// Each operation fills only the reply fields its caller expects.
 type reply struct {
-	val     string
-	integer int64
-	length  int
-	values  []string
-	entries []streamEntry
-	streams []streamRead
-	ok      bool
-	err     string
+	val         string   // String result or the complete RESP reply for EXEC.
+	integer     int64    // Numeric result or the write offset reported by SET and EXEC.
+	length      int      // List length returned by push and LLEN.
+	values      []string // List elements or the key and element returned by BLPOP.
+	entries     []streamEntry
+	streams     []streamRead
+	replication replicationState
+	ok          bool   // True when an operation found a value or confirmed a write.
+	err         string // Protocol error text, sometimes including the error class.
 }
 
 type streamEntry struct {
 	id     streamID
-	fields []string
+	fields []string // Alternating field names and values in insertion order.
 }
 
+// kind selects the operation and determines which arguments it reads.
 type command struct {
 	kind    cmdKind
 	key     string
 	val     string
-	id      streamID
-	idMode  streamIDMode
+	id      streamID     // Requested XADD ID or the timestamp supplied for generation.
+	idMode  streamIDMode // Which parts of the XADD ID the store generates.
 	startID streamID
 	endID   streamID
-	cursors []streamCursor
-	block   bool
-	values  []string
-	keys    []string
+	cursors []streamCursor // One cursor per stream in XREAD.
+	block   bool           // Whether the store may register the request as a waiter.
+	values  []string       // List elements, XADD fields and values, or SET options.
+	keys    []string       // Key arguments for operations such as WATCH and BLPOP.
 	start   int
 	stop    int
-	count   int
-	ttl     time.Duration
-	queued  [][]string
-	watch   *transactionWatch
-	reply   chan reply
+	count   int               // Requested element count for LPOP or replica count for WAIT.
+	ttl     time.Duration     // SET lifetime measured from the time the store applies it.
+	queued  [][]string        // EXEC batch, with one argument slice per queued command.
+	watch   *transactionWatch // Watch state belonging to the requesting connection.
+	replica *replicaStream    // Connection being registered, removed, or acknowledged.
+	offset  int64             // Replica ACK offset or the client's write offset for WAIT and EXEC.
+	reply   chan reply        // One-slot channel for the result, also used to identify timed-out waiters.
 }
 
 // Store serializes access to the in-memory data through its command channel.
 type Store struct {
-	cmds chan command
+	cmds chan command // Shared inbox for requests from connection goroutines.
 	// direct is only used while executing a transaction on the store goroutine.
 	direct *storeState
+	// writeOffset belongs to the client (or the current EXEC batch).
+	writeOffset *int64
 }
 
 // Only Store.loop accesses this state.
 type storeState struct {
-	strings       map[string]entry
-	lists         map[string][]string
-	streams       map[string][]streamEntry
-	blocked       []command
-	streamWaiters []command
-	watchers      map[string]map[*transactionWatch]struct{}
+	replication    replicationState         // Local role and position in the replication stream.
+	replicas       map[*replicaStream]int64 // Latest acknowledged offset per registered replica.
+	replicaWaiters []command                // WAIT requests pending an ACK or timeout.
+	strings        map[string]entry
+	lists          map[string][]string                       // Index 0 is the head.
+	streams        map[string][]streamEntry                  // Entries are sorted by ID and appended at the tail.
+	blocked        []command                                 // BLPOP waiters in registration order.
+	streamWaiters  []command                                 // XREAD waiters with a saved cursor for each requested stream.
+	watchers       map[string]map[*transactionWatch]struct{} // Watched key to all interested connections.
 }
 
-func NewStore(cleanupInterval time.Duration) *Store {
+func NewStore(cleanupInterval time.Duration, replicationRole string) *Store {
 	s := &Store{cmds: make(chan command)}
-	go s.loop(cleanupInterval)
+	go s.loop(cleanupInterval, newReplicationState(replicationRole))
 	return s
 }
 
-func (s *Store) loop(cleanupInterval time.Duration) {
+func (s *Store) loop(cleanupInterval time.Duration, replication replicationState) {
 	state := storeState{
-		strings:  make(map[string]entry),
-		lists:    make(map[string][]string),
-		streams:  make(map[string][]streamEntry),
-		watchers: make(map[string]map[*transactionWatch]struct{}),
+		replication: replication,
+		replicas:    make(map[*replicaStream]int64),
+		strings:     make(map[string]entry),
+		lists:       make(map[string][]string),
+		streams:     make(map[string][]streamEntry),
+		watchers:    make(map[string]map[*transactionWatch]struct{}),
 	}
 	ticker := time.NewTicker(cleanupInterval)
 	defer ticker.Stop()
@@ -128,24 +146,44 @@ func (s *storeState) execute(cmd command) {
 		delete(s.streams, cmd.key)
 		s.strings[cmd.key] = item
 		s.markKeyModified(cmd.key)
-		cmd.reply <- reply{ok: true}
+		s.propagateSet(cmd)
+		cmd.reply <- reply{integer: s.replication.offset, ok: true}
 	case cmdGet:
 		item, ok := s.liveString(cmd.key)
 		cmd.reply <- reply{val: item.val, ok: ok}
+	case cmdReplicationInfo:
+		cmd.reply <- reply{replication: s.replication}
+	case cmdRegisterReplica:
+		if s.replication.role == "master" {
+			s.replicas[cmd.replica] = 0
+		}
+		cmd.reply <- reply{replication: s.replication}
+	case cmdRemoveReplica:
+		s.removeReplica(cmd.replica)
+		cmd.reply <- reply{}
+	case cmdReplicaAck:
+		s.recordReplicaAck(cmd.replica, cmd.offset)
+		cmd.reply <- reply{}
+	case cmdWait:
+		s.waitForReplicas(cmd)
+	case cmdWaitTimeout:
+		s.expireReplicaWait(cmd.reply)
 	case cmdIncr:
 		cmd.reply <- s.incrementString(cmd.key)
 	case cmdExec:
 		if s.checkAndClearWatch(cmd.watch) {
-			cmd.reply <- reply{val: "*-1\r\n"}
+			cmd.reply <- reply{val: "*-1\r\n", integer: cmd.offset}
 			return
 		}
 		var response strings.Builder
+		// Each existing command handler appends one RESP value to the EXEC array.
 		_, _ = fmt.Fprintf(&response, "*%d\r\n", len(cmd.queued))
-		store := &Store{direct: s}
+		offset := cmd.offset
+		store := &Store{direct: s, writeOffset: &offset}
 		for _, args := range cmd.queued {
 			executeCommand(&response, store, args)
 		}
-		cmd.reply <- reply{val: response.String()}
+		cmd.reply <- reply{val: response.String(), integer: offset}
 	case cmdWatch:
 		s.watchKeys(cmd.watch, cmd.keys)
 		cmd.reply <- reply{}
@@ -293,6 +331,7 @@ func (s *storeState) readStreamRange(key string, start, end streamID, exclusiveS
 		return reply{err: wrongTypeError}
 	}
 	entries := s.streams[key]
+	// The two searches find the slice boundaries. The end index is exclusive.
 	first := sort.Search(len(entries), func(i int) bool {
 		id := entries[i].id
 		if exclusiveStart {
@@ -432,6 +471,7 @@ func expireWaiter(waiters []command, result chan reply) []command {
 }
 
 func (s *Store) request(cmd command) reply {
+	// During EXEC the direct path sends before this goroutine receives.
 	cmd.reply = make(chan reply, 1)
 	if s.direct != nil {
 		s.direct.execute(cmd)
@@ -442,16 +482,27 @@ func (s *Store) request(cmd command) reply {
 }
 
 func (s *Store) Exec(queued [][]string, watch *transactionWatch) string {
-	return s.request(command{kind: cmdExec, queued: queued, watch: watch}).val
+	result := s.request(command{kind: cmdExec, queued: queued, watch: watch, offset: s.lastWriteOffset()})
+	if s.writeOffset != nil {
+		*s.writeOffset = result.integer
+	}
+	return result.val
 }
 
-func (s *Store) Set(key, val string, ttl time.Duration) {
-	s.request(command{kind: cmdSet, key: key, val: val, ttl: ttl})
+func (s *Store) Set(key, val string, ttl time.Duration, options ...string) {
+	result := s.request(command{kind: cmdSet, key: key, val: val, ttl: ttl, values: options})
+	if s.writeOffset != nil {
+		*s.writeOffset = result.integer
+	}
 }
 
 func (s *Store) Get(key string) (string, bool) {
 	r := s.request(command{kind: cmdGet, key: key})
 	return r.val, r.ok
+}
+
+func (s *Store) ReplicationInfo() replicationState {
+	return s.request(command{kind: cmdReplicationInfo}).replication
 }
 
 func (s *Store) Incr(key string) reply {
