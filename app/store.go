@@ -15,6 +15,8 @@ type cmdKind int
 const (
 	cmdSet cmdKind = iota
 	cmdGet
+	cmdRDBConfig
+	cmdKeys
 	cmdReplicationInfo
 	cmdRegisterReplica
 	cmdRemoveReplica
@@ -46,6 +48,7 @@ type entry struct {
 
 // Each operation fills only the reply fields its caller expects.
 type reply struct {
+	rdbConfig   rdbConfig
 	val         string   // String result or the complete RESP reply for EXEC.
 	integer     int64    // Numeric result or the write offset reported by SET and EXEC.
 	length      int      // List length returned by push and LLEN.
@@ -97,6 +100,7 @@ type Store struct {
 
 // Only Store.loop accesses this state.
 type storeState struct {
+	rdbConfig      rdbConfig
 	replication    replicationState         // Local role and position in the replication stream.
 	replicas       map[*replicaStream]int64 // Latest acknowledged offset per registered replica.
 	replicaWaiters []command                // WAIT requests pending an ACK or timeout.
@@ -108,17 +112,18 @@ type storeState struct {
 	watchers       map[string]map[*transactionWatch]struct{} // Watched key to all interested connections.
 }
 
-func NewStore(cleanupInterval time.Duration, replicationRole string) *Store {
+func NewStore(cleanupInterval time.Duration, replicationRole string, config rdbConfig, initialStrings map[string]entry) *Store {
 	s := &Store{cmds: make(chan command)}
-	go s.loop(cleanupInterval, newReplicationState(replicationRole))
+	go s.loop(cleanupInterval, newReplicationState(replicationRole), config, initialStrings)
 	return s
 }
 
-func (s *Store) loop(cleanupInterval time.Duration, replication replicationState) {
+func (s *Store) loop(cleanupInterval time.Duration, replication replicationState, config rdbConfig, initialStrings map[string]entry) {
 	state := storeState{
+		rdbConfig:   config,
 		replication: replication,
 		replicas:    make(map[*replicaStream]int64),
-		strings:     make(map[string]entry),
+		strings:     initialStrings,
 		lists:       make(map[string][]string),
 		streams:     make(map[string][]streamEntry),
 		watchers:    make(map[string]map[*transactionWatch]struct{}),
@@ -151,6 +156,26 @@ func (s *storeState) execute(cmd command) {
 	case cmdGet:
 		item, ok := s.liveString(cmd.key)
 		cmd.reply <- reply{val: item.val, ok: ok}
+	case cmdRDBConfig:
+		cmd.reply <- reply{rdbConfig: s.rdbConfig}
+	case cmdKeys:
+		s.expireStrings(time.Now())
+		keys := make(map[string]struct{})
+		for key := range s.strings {
+			keys[key] = struct{}{}
+		}
+		for key := range s.lists {
+			keys[key] = struct{}{}
+		}
+		for key := range s.streams {
+			keys[key] = struct{}{}
+		}
+		values := make([]string, 0, len(keys))
+		for key := range keys {
+			values = append(values, key)
+		}
+		slices.Sort(values)
+		cmd.reply <- reply{values: values}
 	case cmdReplicationInfo:
 		cmd.reply <- reply{replication: s.replication}
 	case cmdRegisterReplica:

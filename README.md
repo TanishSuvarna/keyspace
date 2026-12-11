@@ -35,6 +35,8 @@ go run ./app --port 6380 --replicaof "localhost 6379"
 | Feature | Commands |
 | --- | --- |
 | Connection | `PING`, `ECHO` |
+| RDB configuration | `--dir` and `--dbfilename` set the snapshot location. Use `CONFIG GET dir` or `CONFIG GET dbfilename` to inspect it. |
+| RDB loading | Startup loads string records from an RDB v11 snapshot in database 0. `KEYS *` lists the loaded keys and keys written since startup. |
 | Server information | `INFO replication` reports the server's role and, on a primary, its replication ID and offset. |
 | Replication | `WAIT replicas milliseconds` reports how many replicas have acknowledged the client's latest replicated `SET`. |
 | Strings | `SET` with optional `EX` or `PX`, `GET`, and `INCR` for integer values. `INCR` initializes missing keys to `1` and rejects invalid values. |

@@ -109,6 +109,18 @@ func executeCommand(w io.Writer, store *Store, args []string) {
 		writeSimpleString(w, "OK")
 	case "info":
 		handleInfo(w, store, args)
+	case "config":
+		handleConfig(w, store, args)
+	case "keys":
+		if len(args) != 2 {
+			writeArgumentError(w, name)
+			return
+		}
+		if args[1] != "*" {
+			writeError(w, "only KEYS * is supported")
+			return
+		}
+		writeArray(w, store.request(command{kind: cmdKeys}).values)
 	case "echo":
 		if len(args) < 2 {
 			writeArgumentError(w, name)

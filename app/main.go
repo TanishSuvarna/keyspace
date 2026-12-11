@@ -13,6 +13,8 @@ import (
 func main() {
 	port := flag.Int("port", 6379, "TCP port to listen on")
 	replicaOf := flag.String("replicaof", "", "upstream Redis server as \"host port\"")
+	dir := flag.String("dir", ".", "directory containing the RDB snapshot")
+	dbFilename := flag.String("dbfilename", "dump.rdb", "RDB snapshot filename")
 	flag.Parse()
 
 	upstream, err := parseReplicaAddress(*replicaOf)
@@ -24,6 +26,12 @@ func main() {
 	if upstream != "" {
 		role = "slave"
 	}
+	config := rdbConfig{dir: *dir, dbFilename: *dbFilename}
+	initialStrings, err := loadRDB(config)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to load RDB snapshot: %v\n", err)
+		os.Exit(1)
+	}
 
 	address := fmt.Sprintf("0.0.0.0:%d", *port)
 	listener, err := net.Listen("tcp", address)
@@ -33,7 +41,7 @@ func main() {
 	}
 	defer listener.Close()
 
-	store := NewStore(100*time.Millisecond, role)
+	store := NewStore(100*time.Millisecond, role, config, initialStrings)
 	if upstream != "" {
 		// Upstream replication and accepting local clients run independently.
 		go func() {
