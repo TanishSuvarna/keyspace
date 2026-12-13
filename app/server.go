@@ -18,9 +18,10 @@ func handleClient(conn net.Conn, store *Store) {
 	reader := bufio.NewReader(conn)
 	// A nil queue means ordinary command processing. MULTI starts an empty queue.
 	var queued [][]string
-	subscriber := &pubSubClient{channels: make(map[string]struct{})}
+	var subscriber *pubSubClient
 	defer func() {
-		if len(subscriber.channels) > 0 {
+		if subscriber != nil {
+			_ = conn.Close()
 			store.request(command{kind: cmdRemoveSubscriber, subscriber: subscriber})
 		}
 	}()
@@ -39,17 +40,22 @@ func handleClient(conn net.Conn, store *Store) {
 			continue
 		}
 		name := strings.ToLower(args[0])
-		if len(subscriber.channels) > 0 {
-			if !allowedInSubscribedMode(name) {
-				writeError(conn, fmt.Sprintf("Can't execute '%s' in subscribed mode", name))
-				continue
+		if subscriber != nil && (name != "subscribe" || len(args) < 2) {
+			var response strings.Builder
+			switch {
+			case !allowedInSubscribedMode(name):
+				writeError(&response, fmt.Sprintf("Can't execute '%s' in subscribed mode", name))
+			case name == "ping":
+				_ = subscribedPing(&response, args[1:])
+			case name == "subscribe":
+				writeArgumentError(&response, name)
+			default:
+				executeCommand(&response, store, args)
 			}
-			if name == "ping" {
-				if err := subscribedPing(conn, args[1:]); err != nil {
-					return
-				}
-				continue
+			if !store.request(command{kind: cmdPubSubReply, subscriber: subscriber, val: response.String()}).ok {
+				return
 			}
+			continue
 		}
 		switch name {
 		case "psync":
@@ -104,8 +110,22 @@ func handleClient(conn net.Conn, store *Store) {
 				store.Unwatch(&watch)
 			}
 			if name == "subscribe" {
-				if err := subscribe(conn, store, subscriber, args[1:]); err != nil {
-					return
+				if len(args) < 2 {
+					writeArgumentError(conn, name)
+					continue
+				}
+				if subscriber == nil {
+					subscriber = &pubSubClient{
+						channels: make(map[string]struct{}),
+						conn:     conn,
+						outgoing: make(chan string, pubSubQueueSize),
+					}
+					go subscriber.writeMessages()
+				}
+				for _, channel := range args[1:] {
+					if !store.request(command{kind: cmdSubscribe, key: channel, subscriber: subscriber}).ok {
+						return
+					}
 				}
 				continue
 			}

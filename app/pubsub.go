@@ -2,11 +2,56 @@ package main
 
 import (
 	"io"
+	"net"
 	"strings"
 )
 
 type pubSubClient struct {
 	channels map[string]struct{}
+	conn     net.Conn
+	outgoing chan string
+	closed   bool // Owned by the store goroutine.
+}
+
+const pubSubQueueSize = 64
+
+func (client *pubSubClient) writeMessages() {
+	defer client.conn.Close()
+	for frame := range client.outgoing {
+		if _, err := io.WriteString(client.conn, frame); err != nil {
+			return
+		}
+	}
+}
+
+func (s *storeState) enqueuePubSub(client *pubSubClient, frame string) bool {
+	if client.closed {
+		return false
+	}
+	select {
+	case client.outgoing <- frame:
+		return true
+	default:
+		// Closing the socket also interrupts a writer blocked on a slow client.
+		_ = client.conn.Close()
+		s.removeSubscriber(client)
+		return false
+	}
+}
+
+func (s *storeState) removeSubscriber(client *pubSubClient) {
+	if client.closed {
+		return
+	}
+	client.closed = true
+	for channel := range client.channels {
+		clients := s.subscribers[channel]
+		delete(clients, client)
+		if len(clients) == 0 {
+			delete(s.subscribers, channel)
+		}
+	}
+	close(client.outgoing)
 }
 
 func allowedInSubscribedMode(name string) bool {
@@ -30,25 +75,13 @@ func subscribedPing(w io.Writer, payload []string) error {
 	return writeArray(w, []string{"pong", message})
 }
 
-func subscribe(w io.Writer, store *Store, client *pubSubClient, channels []string) error {
-	if len(channels) == 0 {
-		writeArgumentError(w, "subscribe")
-		return nil
-	}
-
-	for _, channel := range channels {
-		store.request(command{kind: cmdSubscribe, key: channel, subscriber: client})
-
-		var response strings.Builder
-		response.WriteString("*3\r\n")
-		writeBulkString(&response, "subscribe")
-		writeBulkString(&response, channel)
-		writeInteger(&response, int64(len(client.channels)))
-		if _, err := io.WriteString(w, response.String()); err != nil {
-			return err
-		}
-	}
-	return nil
+func subscriptionFrame(channel string, count int) string {
+	var response strings.Builder
+	response.WriteString("*3\r\n")
+	writeBulkString(&response, "subscribe")
+	writeBulkString(&response, channel)
+	writeInteger(&response, int64(count))
+	return response.String()
 }
 
 func handlePublish(w io.Writer, store *Store, args []string) {

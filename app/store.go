@@ -42,6 +42,7 @@ const (
 	cmdSubscribe
 	cmdRemoveSubscriber
 	cmdPublish
+	cmdPubSubReply
 )
 
 type entry struct {
@@ -158,23 +159,31 @@ func (s *Store) loop(cleanupInterval time.Duration, state *storeState) {
 func (s *storeState) execute(cmd command) {
 	switch cmd.kind {
 	case cmdSubscribe:
+		if cmd.subscriber.closed {
+			cmd.reply <- reply{}
+			return
+		}
 		if s.subscribers[cmd.key] == nil {
 			s.subscribers[cmd.key] = make(map[*pubSubClient]struct{})
 		}
 		s.subscribers[cmd.key][cmd.subscriber] = struct{}{}
 		cmd.subscriber.channels[cmd.key] = struct{}{}
-		cmd.reply <- reply{}
+		frame := subscriptionFrame(cmd.key, len(cmd.subscriber.channels))
+		cmd.reply <- reply{ok: s.enqueuePubSub(cmd.subscriber, frame)}
 	case cmdRemoveSubscriber:
-		for channel := range cmd.subscriber.channels {
-			clients := s.subscribers[channel]
-			delete(clients, cmd.subscriber)
-			if len(clients) == 0 {
-				delete(s.subscribers, channel)
-			}
-		}
+		s.removeSubscriber(cmd.subscriber)
 		cmd.reply <- reply{}
 	case cmdPublish:
-		cmd.reply <- reply{integer: int64(len(s.subscribers[cmd.key]))}
+		var delivered int64
+		frame := encodeArray([]string{"message", cmd.key, cmd.val})
+		for client := range s.subscribers[cmd.key] {
+			if s.enqueuePubSub(client, frame) {
+				delivered++
+			}
+		}
+		cmd.reply <- reply{integer: delivered}
+	case cmdPubSubReply:
+		cmd.reply <- reply{ok: s.enqueuePubSub(cmd.subscriber, cmd.val)}
 	case cmdSet:
 		if s.aof != nil {
 			args := append([]string{"SET", cmd.key, cmd.val}, cmd.values...)
