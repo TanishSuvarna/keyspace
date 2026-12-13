@@ -39,6 +39,9 @@ const (
 	cmdLPop
 	cmdBLPop
 	cmdBLPopTimeout
+	cmdSubscribe
+	cmdRemoveSubscriber
+	cmdPublish
 )
 
 type entry struct {
@@ -87,6 +90,8 @@ type command struct {
 	replica *replicaStream    // Connection being registered, removed, or acknowledged.
 	offset  int64             // Replica ACK offset or the client's write offset for WAIT and EXEC.
 	reply   chan reply        // One-slot channel for the result, also used to identify timed-out waiters.
+
+	subscriber *pubSubClient
 }
 
 // Store serializes access to the in-memory data through its command channel.
@@ -101,6 +106,7 @@ type Store struct {
 // Only Store.loop accesses this state.
 type storeState struct {
 	config         persistenceConfig
+	subscribers    map[string]map[*pubSubClient]struct{}
 	aof            *aofLog
 	replication    replicationState         // Local role and position in the replication stream.
 	replicas       map[*replicaStream]int64 // Latest acknowledged offset per registered replica.
@@ -116,6 +122,7 @@ type storeState struct {
 func NewStore(cleanupInterval time.Duration, replicationRole string, config persistenceConfig, initialStrings map[string]entry, aof *aofLog) (*Store, error) {
 	state := &storeState{
 		config:      config,
+		subscribers: make(map[string]map[*pubSubClient]struct{}),
 		replication: newReplicationState(replicationRole),
 		replicas:    make(map[*replicaStream]int64),
 		strings:     initialStrings,
@@ -150,6 +157,24 @@ func (s *Store) loop(cleanupInterval time.Duration, state *storeState) {
 
 func (s *storeState) execute(cmd command) {
 	switch cmd.kind {
+	case cmdSubscribe:
+		if s.subscribers[cmd.key] == nil {
+			s.subscribers[cmd.key] = make(map[*pubSubClient]struct{})
+		}
+		s.subscribers[cmd.key][cmd.subscriber] = struct{}{}
+		cmd.subscriber.channels[cmd.key] = struct{}{}
+		cmd.reply <- reply{}
+	case cmdRemoveSubscriber:
+		for channel := range cmd.subscriber.channels {
+			clients := s.subscribers[channel]
+			delete(clients, cmd.subscriber)
+			if len(clients) == 0 {
+				delete(s.subscribers, channel)
+			}
+		}
+		cmd.reply <- reply{}
+	case cmdPublish:
+		cmd.reply <- reply{integer: int64(len(s.subscribers[cmd.key]))}
 	case cmdSet:
 		if s.aof != nil {
 			args := append([]string{"SET", cmd.key, cmd.val}, cmd.values...)

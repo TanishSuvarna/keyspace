@@ -18,7 +18,12 @@ func handleClient(conn net.Conn, store *Store) {
 	reader := bufio.NewReader(conn)
 	// A nil queue means ordinary command processing. MULTI starts an empty queue.
 	var queued [][]string
-	subscriptions := make(map[string]struct{})
+	subscriber := &pubSubClient{channels: make(map[string]struct{})}
+	defer func() {
+		if len(subscriber.channels) > 0 {
+			store.request(command{kind: cmdRemoveSubscriber, subscriber: subscriber})
+		}
+	}()
 	var watch transactionWatch
 	defer store.Unwatch(&watch)
 
@@ -34,7 +39,7 @@ func handleClient(conn net.Conn, store *Store) {
 			continue
 		}
 		name := strings.ToLower(args[0])
-		if len(subscriptions) > 0 {
+		if len(subscriber.channels) > 0 {
 			if !allowedInSubscribedMode(name) {
 				writeError(conn, fmt.Sprintf("Can't execute '%s' in subscribed mode", name))
 				continue
@@ -99,7 +104,7 @@ func handleClient(conn net.Conn, store *Store) {
 				store.Unwatch(&watch)
 			}
 			if name == "subscribe" {
-				if err := subscribe(conn, subscriptions, args[1:]); err != nil {
+				if err := subscribe(conn, store, subscriber, args[1:]); err != nil {
 					return
 				}
 				continue
@@ -122,6 +127,8 @@ func executeCommand(w io.Writer, store *Store, args []string) {
 		writeSimpleString(w, "OK")
 	case "ping":
 		writeSimpleString(w, "PONG")
+	case "publish":
+		handlePublish(w, store, args)
 	case "wait":
 		handleWait(w, store, args)
 	case "replconf":
