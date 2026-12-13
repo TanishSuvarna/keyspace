@@ -34,6 +34,10 @@ func handleClient(conn net.Conn, store *Store) {
 			continue
 		}
 		name := strings.ToLower(args[0])
+		if len(subscriptions) > 0 && !allowedInSubscribedMode(name) {
+			writeError(conn, fmt.Sprintf("Can't execute '%s' in subscribed mode", name))
+			continue
+		}
 		switch name {
 		case "psync":
 			if queued != nil {
