@@ -223,7 +223,10 @@ func handleSet(w io.Writer, store *Store, args []string) {
 		writeError(w, err.Error())
 		return
 	}
-	store.Set(args[1], args[2], ttl, args[3:]...)
+	if message := store.Set(args[1], args[2], ttl, args[3:]...); message != "" {
+		writeError(w, message)
+		return
+	}
 	writeSimpleString(w, "OK")
 }
 

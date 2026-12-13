@@ -15,7 +15,7 @@ type cmdKind int
 const (
 	cmdSet cmdKind = iota
 	cmdGet
-	cmdRDBConfig
+	cmdPersistenceConfig
 	cmdKeys
 	cmdReplicationInfo
 	cmdRegisterReplica
@@ -48,7 +48,7 @@ type entry struct {
 
 // Each operation fills only the reply fields its caller expects.
 type reply struct {
-	rdbConfig   rdbConfig
+	config      persistenceConfig
 	val         string   // String result or the complete RESP reply for EXEC.
 	integer     int64    // Numeric result or the write offset reported by SET and EXEC.
 	length      int      // List length returned by push and LLEN.
@@ -100,7 +100,8 @@ type Store struct {
 
 // Only Store.loop accesses this state.
 type storeState struct {
-	rdbConfig      rdbConfig
+	config         persistenceConfig
+	aof            *aofLog
 	replication    replicationState         // Local role and position in the replication stream.
 	replicas       map[*replicaStream]int64 // Latest acknowledged offset per registered replica.
 	replicaWaiters []command                // WAIT requests pending an ACK or timeout.
@@ -112,22 +113,28 @@ type storeState struct {
 	watchers       map[string]map[*transactionWatch]struct{} // Watched key to all interested connections.
 }
 
-func NewStore(cleanupInterval time.Duration, replicationRole string, config rdbConfig, initialStrings map[string]entry) *Store {
-	s := &Store{cmds: make(chan command)}
-	go s.loop(cleanupInterval, newReplicationState(replicationRole), config, initialStrings)
-	return s
-}
-
-func (s *Store) loop(cleanupInterval time.Duration, replication replicationState, config rdbConfig, initialStrings map[string]entry) {
-	state := storeState{
-		rdbConfig:   config,
-		replication: replication,
+func NewStore(cleanupInterval time.Duration, replicationRole string, config persistenceConfig, initialStrings map[string]entry, aof *aofLog) (*Store, error) {
+	state := &storeState{
+		config:      config,
+		replication: newReplicationState(replicationRole),
 		replicas:    make(map[*replicaStream]int64),
 		strings:     initialStrings,
 		lists:       make(map[string][]string),
 		streams:     make(map[string][]streamEntry),
 		watchers:    make(map[string]map[*transactionWatch]struct{}),
 	}
+	if aof != nil {
+		if err := aof.replay(&Store{direct: state}); err != nil {
+			return nil, err
+		}
+		state.aof = aof
+	}
+	s := &Store{cmds: make(chan command)}
+	go s.loop(cleanupInterval, state)
+	return s, nil
+}
+
+func (s *Store) loop(cleanupInterval time.Duration, state *storeState) {
 	ticker := time.NewTicker(cleanupInterval)
 	defer ticker.Stop()
 
@@ -144,6 +151,13 @@ func (s *Store) loop(cleanupInterval time.Duration, replication replicationState
 func (s *storeState) execute(cmd command) {
 	switch cmd.kind {
 	case cmdSet:
+		if s.aof != nil {
+			args := append([]string{"SET", cmd.key, cmd.val}, cmd.values...)
+			if err := s.aof.append(args); err != nil {
+				cmd.reply <- reply{integer: s.replication.offset, err: "could not persist SET to AOF: " + err.Error()}
+				return
+			}
+		}
 		item := entry{val: cmd.val}
 		if cmd.ttl > 0 {
 			item.expiresAt = time.Now().Add(cmd.ttl)
@@ -156,8 +170,8 @@ func (s *storeState) execute(cmd command) {
 	case cmdGet:
 		item, ok := s.liveString(cmd.key)
 		cmd.reply <- reply{val: item.val, ok: ok}
-	case cmdRDBConfig:
-		cmd.reply <- reply{rdbConfig: s.rdbConfig}
+	case cmdPersistenceConfig:
+		cmd.reply <- reply{config: s.config}
 	case cmdKeys:
 		s.expireStrings(time.Now())
 		keys := make(map[string]struct{})
@@ -514,11 +528,12 @@ func (s *Store) Exec(queued [][]string, watch *transactionWatch) string {
 	return result.val
 }
 
-func (s *Store) Set(key, val string, ttl time.Duration, options ...string) {
+func (s *Store) Set(key, val string, ttl time.Duration, options ...string) string {
 	result := s.request(command{kind: cmdSet, key: key, val: val, ttl: ttl, values: options})
 	if s.writeOffset != nil {
 		*s.writeOffset = result.integer
 	}
+	return result.err
 }
 
 func (s *Store) Get(key string) (string, bool) {

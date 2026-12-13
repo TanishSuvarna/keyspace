@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-func loadRDB(config rdbConfig) (map[string]entry, error) {
+func loadRDB(config persistenceConfig) (map[string]entry, error) {
 	filename := filepath.Join(config.dir, config.dbFilename)
 	data, err := os.ReadFile(filename)
 	if errors.Is(err, os.ErrNotExist) {

@@ -13,8 +13,17 @@ import (
 func main() {
 	port := flag.Int("port", 6379, "TCP port to listen on")
 	replicaOf := flag.String("replicaof", "", "upstream Redis server as \"host port\"")
-	dir := flag.String("dir", ".", "directory containing the RDB snapshot")
+	workingDir, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to get working directory: %v\n", err)
+		os.Exit(1)
+	}
+	dir := flag.String("dir", workingDir, "base directory for persistence files")
 	dbFilename := flag.String("dbfilename", "dump.rdb", "RDB snapshot filename")
+	appendOnly := flag.String("appendonly", "no", "enable AOF persistence (yes or no)")
+	appendDirName := flag.String("appenddirname", "appendonlydir", "AOF subdirectory within dir")
+	appendFilename := flag.String("appendfilename", "appendonly.aof", "base filename for AOF files")
+	appendFsync := flag.String("appendfsync", "everysec", "AOF sync policy (always, everysec, or no)")
 	flag.Parse()
 
 	upstream, err := parseReplicaAddress(*replicaOf)
@@ -26,10 +35,33 @@ func main() {
 	if upstream != "" {
 		role = "slave"
 	}
-	config := rdbConfig{dir: *dir, dbFilename: *dbFilename}
+	config := persistenceConfig{
+		dir:        *dir,
+		dbFilename: *dbFilename,
+		aof: aofConfig{
+			appendOnly: *appendOnly,
+			dirName:    *appendDirName,
+			filename:   *appendFilename,
+			fsync:      *appendFsync,
+		},
+	}
 	initialStrings, err := loadRDB(config)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to load RDB snapshot: %v\n", err)
+		os.Exit(1)
+	}
+	aof, err := initializeAOF(config)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to initialize AOF: %v\n", err)
+		os.Exit(1)
+	}
+	if aof != nil {
+		defer aof.file.Close()
+	}
+
+	store, err := NewStore(100*time.Millisecond, role, config, initialStrings, aof)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to replay AOF: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -41,7 +73,6 @@ func main() {
 	}
 	defer listener.Close()
 
-	store := NewStore(100*time.Millisecond, role, config, initialStrings)
 	if upstream != "" {
 		// Upstream replication and accepting local clients run independently.
 		go func() {
