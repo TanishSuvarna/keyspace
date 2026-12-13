@@ -43,6 +43,7 @@ const (
 	cmdRemoveSubscriber
 	cmdPublish
 	cmdPubSubReply
+	cmdUnsubscribe
 )
 
 type entry struct {
@@ -173,6 +174,8 @@ func (s *storeState) execute(cmd command) {
 	case cmdRemoveSubscriber:
 		s.removeSubscriber(cmd.subscriber)
 		cmd.reply <- reply{}
+	case cmdUnsubscribe:
+		cmd.reply <- s.unsubscribe(cmd.subscriber, cmd.keys)
 	case cmdPublish:
 		var delivered int64
 		frame := encodeArray([]string{"message", cmd.key, cmd.val})

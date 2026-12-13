@@ -40,6 +40,17 @@ func handleClient(conn net.Conn, store *Store) {
 			continue
 		}
 		name := strings.ToLower(args[0])
+		if subscriber != nil && name == "unsubscribe" {
+			result := store.request(command{kind: cmdUnsubscribe, subscriber: subscriber, keys: args[1:]})
+			if !result.ok {
+				return
+			}
+			if result.length == 0 {
+				<-subscriber.done
+				subscriber = nil
+			}
+			continue
+		}
 		if subscriber != nil && (name != "subscribe" || len(args) < 2) {
 			var response strings.Builder
 			switch {
@@ -119,6 +130,7 @@ func handleClient(conn net.Conn, store *Store) {
 						channels: make(map[string]struct{}),
 						conn:     conn,
 						outgoing: make(chan string, pubSubQueueSize),
+						done:     make(chan struct{}),
 					}
 					go subscriber.writeMessages()
 				}
@@ -149,6 +161,13 @@ func executeCommand(w io.Writer, store *Store, args []string) {
 		writeSimpleString(w, "PONG")
 	case "publish":
 		handlePublish(w, store, args)
+	case "unsubscribe":
+		if len(args) == 1 {
+			writeUnsubscribeFrame(w, nil, 0)
+		}
+		for _, channel := range args[1:] {
+			writeUnsubscribeFrame(w, &channel, 0)
+		}
 	case "wait":
 		handleWait(w, store, args)
 	case "replconf":

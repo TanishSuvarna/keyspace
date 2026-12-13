@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"net"
+	"slices"
 	"strings"
 )
 
@@ -10,15 +11,17 @@ type pubSubClient struct {
 	channels map[string]struct{}
 	conn     net.Conn
 	outgoing chan string
+	done     chan struct{} // Closed when the socket writer has finished.
 	closed   bool // Owned by the store goroutine.
 }
 
 const pubSubQueueSize = 64
 
 func (client *pubSubClient) writeMessages() {
-	defer client.conn.Close()
+	defer close(client.done)
 	for frame := range client.outgoing {
 		if _, err := io.WriteString(client.conn, frame); err != nil {
+			_ = client.conn.Close()
 			return
 		}
 	}
@@ -45,13 +48,54 @@ func (s *storeState) removeSubscriber(client *pubSubClient) {
 	}
 	client.closed = true
 	for channel := range client.channels {
-		clients := s.subscribers[channel]
-		delete(clients, client)
-		if len(clients) == 0 {
-			delete(s.subscribers, channel)
-		}
+		s.unsubscribeChannel(client, channel)
 	}
 	close(client.outgoing)
+}
+
+func (s *storeState) unsubscribeChannel(client *pubSubClient, channel string) {
+	delete(client.channels, channel)
+	clients := s.subscribers[channel]
+	delete(clients, client)
+	if len(clients) == 0 {
+		delete(s.subscribers, channel)
+	}
+}
+
+func (s *storeState) unsubscribe(client *pubSubClient, channels []string) reply {
+	if client.closed {
+		return reply{}
+	}
+	if len(channels) == 0 {
+		for channel := range client.channels {
+			channels = append(channels, channel)
+		}
+		slices.Sort(channels)
+	}
+	var response strings.Builder
+	for _, channel := range channels {
+		s.unsubscribeChannel(client, channel)
+		writeUnsubscribeFrame(&response, &channel, len(client.channels))
+	}
+	if !s.enqueuePubSub(client, response.String()) {
+		return reply{}
+	}
+	if len(client.channels) == 0 {
+		// Closing the queue lets the writer drain the final reply before stopping.
+		s.removeSubscriber(client)
+	}
+	return reply{ok: true, length: len(client.channels)}
+}
+
+func writeUnsubscribeFrame(w io.Writer, channel *string, count int) {
+	_, _ = io.WriteString(w, "*3\r\n")
+	writeBulkString(w, "unsubscribe")
+	if channel == nil {
+		_, _ = io.WriteString(w, "$-1\r\n")
+	} else {
+		writeBulkString(w, *channel)
+	}
+	writeInteger(w, int64(count))
 }
 
 func allowedInSubscribedMode(name string) bool {
