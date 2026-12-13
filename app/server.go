@@ -18,6 +18,7 @@ func handleClient(conn net.Conn, store *Store) {
 	reader := bufio.NewReader(conn)
 	// A nil queue means ordinary command processing. MULTI starts an empty queue.
 	var queued [][]string
+	subscriptions := make(map[string]struct{})
 	var watch transactionWatch
 	defer store.Unwatch(&watch)
 
@@ -84,6 +85,12 @@ func handleClient(conn net.Conn, store *Store) {
 			}
 			if name == "unwatch" && len(args) == 1 {
 				store.Unwatch(&watch)
+			}
+			if name == "subscribe" {
+				if err := subscribe(conn, subscriptions, args[1:]); err != nil {
+					return
+				}
+				continue
 			}
 			executeCommand(conn, store, args)
 		}
