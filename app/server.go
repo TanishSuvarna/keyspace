@@ -34,9 +34,17 @@ func handleClient(conn net.Conn, store *Store) {
 			continue
 		}
 		name := strings.ToLower(args[0])
-		if len(subscriptions) > 0 && !allowedInSubscribedMode(name) {
-			writeError(conn, fmt.Sprintf("Can't execute '%s' in subscribed mode", name))
-			continue
+		if len(subscriptions) > 0 {
+			if !allowedInSubscribedMode(name) {
+				writeError(conn, fmt.Sprintf("Can't execute '%s' in subscribed mode", name))
+				continue
+			}
+			if name == "ping" {
+				if err := subscribedPing(conn, args[1:]); err != nil {
+					return
+				}
+				continue
+			}
 		}
 		switch name {
 		case "psync":
