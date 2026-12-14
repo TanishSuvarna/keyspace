@@ -80,8 +80,15 @@ func (s *storeState) executeSortedSet(w io.Writer, args []string) {
 			writeError(w, "value is not an integer or out of range")
 			return
 		}
-		stop = min(stop, len(members)-1)
-		if start < 0 || stop < start {
+		size := len(members)
+		if start < 0 {
+			start = max(size+start, 0)
+		}
+		if stop < 0 {
+			stop += size
+		}
+		stop = min(stop, size-1)
+		if stop < start {
 			_ = writeArray(w, nil)
 			return
 		}
