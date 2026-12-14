@@ -69,6 +69,23 @@ func (s *storeState) executeSortedSet(w io.Writer, args []string) {
 			return
 		}
 		writeInteger(w, int64(slices.Index(orderedMembers(members), args[2])))
+	case "zrange":
+		if len(args) != 4 {
+			writeArgumentError(w, name)
+			return
+		}
+		start, startErr := strconv.Atoi(args[2])
+		stop, stopErr := strconv.Atoi(args[3])
+		if startErr != nil || stopErr != nil {
+			writeError(w, "value is not an integer or out of range")
+			return
+		}
+		stop = min(stop, len(members)-1)
+		if start < 0 || stop < start {
+			_ = writeArray(w, nil)
+			return
+		}
+		_ = writeArray(w, orderedMembers(members)[start:stop+1])
 	}
 }
 
