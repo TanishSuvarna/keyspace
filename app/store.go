@@ -42,6 +42,7 @@ const (
 	cmdSubscribe
 	cmdRemoveSubscriber
 	cmdPublish
+	cmdSortedSet
 	cmdPubSubReply
 	cmdUnsubscribe
 )
@@ -108,6 +109,7 @@ type Store struct {
 // Only Store.loop accesses this state.
 type storeState struct {
 	config         persistenceConfig
+	sortedSets     map[string]map[string]float64
 	subscribers    map[string]map[*pubSubClient]struct{}
 	aof            *aofLog
 	replication    replicationState         // Local role and position in the replication stream.
@@ -124,6 +126,7 @@ type storeState struct {
 func NewStore(cleanupInterval time.Duration, replicationRole string, config persistenceConfig, initialStrings map[string]entry, aof *aofLog) (*Store, error) {
 	state := &storeState{
 		config:      config,
+		sortedSets:  make(map[string]map[string]float64),
 		subscribers: make(map[string]map[*pubSubClient]struct{}),
 		replication: newReplicationState(replicationRole),
 		replicas:    make(map[*replicaStream]int64),
@@ -187,6 +190,10 @@ func (s *storeState) execute(cmd command) {
 		cmd.reply <- reply{integer: delivered}
 	case cmdPubSubReply:
 		cmd.reply <- reply{ok: s.enqueuePubSub(cmd.subscriber, cmd.val)}
+	case cmdSortedSet:
+		var response strings.Builder
+		s.executeSortedSet(&response, cmd.values)
+		cmd.reply <- reply{val: response.String()}
 	case cmdSet:
 		if s.aof != nil {
 			args := append([]string{"SET", cmd.key, cmd.val}, cmd.values...)
@@ -200,6 +207,7 @@ func (s *storeState) execute(cmd command) {
 			item.expiresAt = time.Now().Add(cmd.ttl)
 		}
 		delete(s.streams, cmd.key)
+		delete(s.sortedSets, cmd.key)
 		s.strings[cmd.key] = item
 		s.markKeyModified(cmd.key)
 		s.propagateSet(cmd)
@@ -219,6 +227,9 @@ func (s *storeState) execute(cmd command) {
 			keys[key] = struct{}{}
 		}
 		for key := range s.streams {
+			keys[key] = struct{}{}
+		}
+		for key := range s.sortedSets {
 			keys[key] = struct{}{}
 		}
 		values := make([]string, 0, len(keys))
@@ -340,7 +351,7 @@ func (s *storeState) incrementString(key string) reply {
 			return reply{err: "ERR value is not an integer or out of range"}
 		}
 		value = parsed
-	} else if len(s.lists[key]) > 0 || len(s.streams[key]) > 0 {
+	} else if len(s.lists[key]) > 0 || len(s.streams[key]) > 0 || s.sortedSets[key] != nil {
 		return reply{err: wrongTypeError}
 	}
 	if value == math.MaxInt64 {
@@ -360,11 +371,14 @@ func (s *storeState) keyType(key string) string {
 	if _, ok := s.streams[key]; ok {
 		return "stream"
 	}
+	if _, ok := s.sortedSets[key]; ok {
+		return "zset"
+	}
 	return "none"
 }
 
 func (s *storeState) appendStream(cmd command) reply {
-	if _, ok := s.liveString(cmd.key); ok || len(s.lists[cmd.key]) > 0 {
+	if _, ok := s.liveString(cmd.key); ok || len(s.lists[cmd.key]) > 0 || s.sortedSets[cmd.key] != nil {
 		return reply{err: wrongTypeError}
 	}
 	entries := s.streams[cmd.key]
