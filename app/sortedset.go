@@ -99,6 +99,24 @@ func (s *storeState) executeSortedSet(w io.Writer, args []string) {
 			return
 		}
 		writeInteger(w, int64(len(members)))
+	case "zscore":
+		if len(args) != 3 {
+			writeArgumentError(w, name)
+			return
+		}
+		score, exists := members[args[2]]
+		if !exists {
+			_, _ = io.WriteString(w, "$-1\r\n")
+			return
+		}
+		switch {
+		case math.IsInf(score, 1):
+			writeBulkString(w, "inf")
+		case math.IsInf(score, -1):
+			writeBulkString(w, "-inf")
+		default:
+			writeBulkString(w, strconv.FormatFloat(score, 'f', -1, 64))
+		}
 	}
 }
 
