@@ -40,31 +40,13 @@ func handleClient(conn net.Conn, store *Store) {
 			continue
 		}
 		name := strings.ToLower(args[0])
-		if subscriber != nil && name == "unsubscribe" {
-			result := store.request(command{kind: cmdUnsubscribe, subscriber: subscriber, keys: args[1:]})
-			if !result.ok {
+		if subscriber != nil {
+			stillSubscribed, connected := subscriber.handleCommand(store, name, args)
+			if !connected {
 				return
 			}
-			if result.length == 0 {
-				<-subscriber.done
+			if !stillSubscribed {
 				subscriber = nil
-			}
-			continue
-		}
-		if subscriber != nil && (name != "subscribe" || len(args) < 2) {
-			var response strings.Builder
-			switch {
-			case !allowedInSubscribedMode(name):
-				writeError(&response, fmt.Sprintf("Can't execute '%s' in subscribed mode", name))
-			case name == "ping":
-				_ = subscribedPing(&response, args[1:])
-			case name == "subscribe":
-				writeArgumentError(&response, name)
-			default:
-				executeCommand(&response, store, args)
-			}
-			if !store.request(command{kind: cmdPubSubReply, subscriber: subscriber, val: response.String()}).ok {
-				return
 			}
 			continue
 		}
@@ -125,19 +107,9 @@ func handleClient(conn net.Conn, store *Store) {
 					writeArgumentError(conn, name)
 					continue
 				}
-				if subscriber == nil {
-					subscriber = &pubSubClient{
-						channels: make(map[string]struct{}),
-						conn:     conn,
-						outgoing: make(chan string, pubSubQueueSize),
-						done:     make(chan struct{}),
-					}
-					go subscriber.writeMessages()
-				}
-				for _, channel := range args[1:] {
-					if !store.request(command{kind: cmdSubscribe, key: channel, subscriber: subscriber}).ok {
-						return
-					}
+				subscriber = newPubSubClient(conn)
+				if !subscriber.subscribe(store, args[1:]) {
+					return
 				}
 				continue
 			}
@@ -162,12 +134,7 @@ func executeCommand(w io.Writer, store *Store, args []string) {
 	case "publish":
 		handlePublish(w, store, args)
 	case "unsubscribe":
-		if len(args) == 1 {
-			writeUnsubscribeFrame(w, nil, 0)
-		}
-		for _, channel := range args[1:] {
-			writeUnsubscribeFrame(w, &channel, 0)
-		}
+		replyWithoutSubscriptions(w, args[1:])
 	case "wait":
 		handleWait(w, store, args)
 	case "replconf":

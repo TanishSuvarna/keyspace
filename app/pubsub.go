@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"net"
 	"slices"
@@ -16,6 +17,58 @@ type pubSubClient struct {
 }
 
 const pubSubQueueSize = 64
+
+func newPubSubClient(conn net.Conn) *pubSubClient {
+	client := &pubSubClient{
+		channels: make(map[string]struct{}),
+		conn:     conn,
+		outgoing: make(chan string, pubSubQueueSize),
+		done:     make(chan struct{}),
+	}
+	go client.writeMessages()
+	return client
+}
+
+func (client *pubSubClient) subscribe(store *Store, channels []string) bool {
+	for _, channel := range channels {
+		if !store.request(command{kind: cmdSubscribe, key: channel, subscriber: client}).ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (client *pubSubClient) handleCommand(store *Store, name string, args []string) (stillSubscribed, connected bool) {
+	if name == "unsubscribe" {
+		result := store.request(command{kind: cmdUnsubscribe, subscriber: client, keys: args[1:]})
+		if !result.ok {
+			return false, false
+		}
+		if result.length == 0 {
+			// Wait for the final acknowledgement before handing back socket writes.
+			<-client.done
+			return false, true
+		}
+		return true, true
+	}
+	if name == "subscribe" && len(args) > 1 {
+		return true, client.subscribe(store, args[1:])
+	}
+
+	var response strings.Builder
+	switch {
+	case !allowedInSubscribedMode(name):
+		writeError(&response, fmt.Sprintf("Can't execute '%s' in subscribed mode", name))
+	case name == "ping":
+		_ = subscribedPing(&response, args[1:])
+	case name == "subscribe":
+		writeArgumentError(&response, name)
+	default:
+		executeCommand(&response, store, args)
+	}
+	result := store.request(command{kind: cmdPubSubReply, subscriber: client, val: response.String()})
+	return true, result.ok
+}
 
 func (client *pubSubClient) writeMessages() {
 	defer close(client.done)
@@ -96,6 +149,15 @@ func writeUnsubscribeFrame(w io.Writer, channel *string, count int) {
 		writeBulkString(w, *channel)
 	}
 	writeInteger(w, int64(count))
+}
+
+func replyWithoutSubscriptions(w io.Writer, channels []string) {
+	if len(channels) == 0 {
+		writeUnsubscribeFrame(w, nil, 0)
+	}
+	for _, channel := range channels {
+		writeUnsubscribeFrame(w, &channel, 0)
+	}
 }
 
 func allowedInSubscribedMode(name string) bool {
