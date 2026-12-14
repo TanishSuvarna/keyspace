@@ -93,6 +93,12 @@ func (s *storeState) executeSortedSet(w io.Writer, args []string) {
 			return
 		}
 		_ = writeArray(w, orderedMembers(members)[start:stop+1])
+	case "zcard":
+		if len(args) != 2 {
+			writeArgumentError(w, name)
+			return
+		}
+		writeInteger(w, int64(len(members)))
 	}
 }
 
