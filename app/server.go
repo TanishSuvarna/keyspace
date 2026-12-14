@@ -131,7 +131,7 @@ func executeCommand(w io.Writer, store *Store, args []string) {
 		writeSimpleString(w, "OK")
 	case "ping":
 		writeSimpleString(w, "PONG")
-	case "zadd":
+	case "zadd", "zrank":
 		result := store.request(command{kind: cmdSortedSet, values: args})
 		_, _ = io.WriteString(w, result.val)
 	case "publish":

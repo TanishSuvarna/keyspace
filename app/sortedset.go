@@ -1,8 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -57,5 +59,29 @@ func (s *storeState) executeSortedSet(w io.Writer, args []string) {
 			s.markKeyModified(key)
 		}
 		writeInteger(w, added)
+	case "zrank":
+		if len(args) != 3 {
+			writeArgumentError(w, name)
+			return
+		}
+		if _, exists := members[args[2]]; !exists {
+			_, _ = io.WriteString(w, "$-1\r\n")
+			return
+		}
+		writeInteger(w, int64(slices.Index(orderedMembers(members), args[2])))
 	}
+}
+
+func orderedMembers(members map[string]float64) []string {
+	names := make([]string, 0, len(members))
+	for name := range members {
+		names = append(names, name)
+	}
+	slices.SortFunc(names, func(a, b string) int {
+		if byScore := cmp.Compare(members[a], members[b]); byScore != 0 {
+			return byScore
+		}
+		return strings.Compare(a, b)
+	})
+	return names
 }
