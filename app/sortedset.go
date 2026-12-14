@@ -22,29 +22,40 @@ func (s *storeState) executeSortedSet(w io.Writer, args []string) {
 	members := s.sortedSets[key]
 	switch name {
 	case "zadd":
-		if len(args) != 4 {
+		if len(args) < 4 || len(args)%2 != 0 {
 			writeArgumentError(w, name)
 			return
 		}
-		score, err := strconv.ParseFloat(args[2], 64)
-		if err != nil || math.IsNaN(score) {
-			writeError(w, "value is not a valid float")
-			return
+		// Validate every score before changing the set.
+		scores := make([]float64, 0, (len(args)-2)/2)
+		for i := 2; i < len(args); i += 2 {
+			score, err := strconv.ParseFloat(args[i], 64)
+			if err != nil || math.IsNaN(score) {
+				writeError(w, "value is not a valid float")
+				return
+			}
+			scores = append(scores, score)
 		}
-		member := args[3]
 		if members == nil {
 			members = make(map[string]float64)
 			s.sortedSets[key] = members
 		}
-		oldScore, exists := members[member]
-		members[member] = score
-		if !exists || oldScore != score {
+		var added int64
+		changed := false
+		for i, score := range scores {
+			member := args[3+2*i]
+			oldScore, exists := members[member]
+			if !exists {
+				added++
+			}
+			if !exists || oldScore != score {
+				changed = true
+				members[member] = score
+			}
+		}
+		if changed {
 			s.markKeyModified(key)
 		}
-		if exists {
-			writeInteger(w, 0)
-		} else {
-			writeInteger(w, 1)
-		}
+		writeInteger(w, added)
 	}
 }
