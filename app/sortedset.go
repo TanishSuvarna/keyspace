@@ -117,6 +117,25 @@ func (s *storeState) executeSortedSet(w io.Writer, args []string) {
 		default:
 			writeBulkString(w, strconv.FormatFloat(score, 'f', -1, 64))
 		}
+	case "zrem":
+		if len(args) < 3 {
+			writeArgumentError(w, name)
+			return
+		}
+		var removed int64
+		for _, member := range args[2:] {
+			if _, exists := members[member]; exists {
+				delete(members, member)
+				removed++
+			}
+		}
+		if removed > 0 {
+			if len(members) == 0 {
+				delete(s.sortedSets, key)
+			}
+			s.markKeyModified(key)
+		}
+		writeInteger(w, removed)
 	}
 }
 
