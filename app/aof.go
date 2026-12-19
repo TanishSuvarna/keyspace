@@ -71,6 +71,10 @@ func (log *aofLog) replay(store *Store) error {
 		if err != nil {
 			return err
 		}
+		if len(args) == 2 && strings.EqualFold(args[0], "DEL") {
+			store.request(command{kind: cmdClearBitmap, key: args[1]})
+			continue
+		}
 		if len(args) == 0 || !strings.EqualFold(args[0], "SET") {
 			return errors.New("unsupported command in AOF")
 		}

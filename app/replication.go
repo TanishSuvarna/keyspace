@@ -98,6 +98,13 @@ func receiveReplication(conn net.Conn, listeningPort int, store *Store) error {
 		switch strings.ToUpper(args[0]) {
 		case "SET":
 			handleSet(io.Discard, store, args)
+		case "DEL":
+			if len(args) != 2 {
+				return fmt.Errorf("invalid replication DEL")
+			}
+			if r := store.request(command{kind: cmdClearBitmap, key: args[1]}); r.err != "" {
+				return fmt.Errorf("replication DEL: %s", r.err)
+			}
 		case "PING":
 			// The primary may send heartbeats on the replication stream.
 		case "REPLCONF":

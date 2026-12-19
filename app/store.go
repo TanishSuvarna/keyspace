@@ -43,6 +43,8 @@ const (
 	cmdRemoveSubscriber
 	cmdPublish
 	cmdSortedSet
+	cmdBitmap
+	cmdClearBitmap
 	cmdPubSubReply
 	cmdUnsubscribe
 )
@@ -194,24 +196,19 @@ func (s *storeState) execute(cmd command) {
 		var response strings.Builder
 		s.executeSortedSet(&response, cmd.values)
 		cmd.reply <- reply{val: response.String()}
+	case cmdClearBitmap:
+		cmd.reply <- s.clearBitmapDestination(cmd.key)
+	case cmdBitmap:
+		result := s.executeBitmap(cmd.values)
+		result.replication = s.replication
+		cmd.reply <- result
 	case cmdSet:
-		if s.aof != nil {
-			args := append([]string{"SET", cmd.key, cmd.val}, cmd.values...)
-			if err := s.aof.append(args); err != nil {
-				cmd.reply <- reply{integer: s.replication.offset, err: "could not persist SET to AOF: " + err.Error()}
-				return
-			}
-		}
 		item := entry{val: cmd.val}
 		if cmd.ttl > 0 {
 			item.expiresAt = time.Now().Add(cmd.ttl)
 		}
-		delete(s.streams, cmd.key)
-		delete(s.sortedSets, cmd.key)
-		s.strings[cmd.key] = item
-		s.markKeyModified(cmd.key)
-		s.propagateSet(cmd)
-		cmd.reply <- reply{integer: s.replication.offset, ok: true}
+		err := s.storeString(cmd.key, item, cmd.values)
+		cmd.reply <- reply{integer: s.replication.offset, ok: err == "", err: err}
 	case cmdGet:
 		item, ok := s.liveString(cmd.key)
 		cmd.reply <- reply{val: item.val, ok: ok}
@@ -326,6 +323,23 @@ func (s *storeState) execute(cmd command) {
 	case cmdBLPopTimeout:
 		s.blocked = expireWaiter(s.blocked, cmd.reply)
 	}
+}
+
+// Bitmap writes store their final bytes using the same path as SET.
+func (s *storeState) storeString(key string, item entry, options []string) string {
+	if s.aof != nil {
+		args := append([]string{"SET", key, item.val}, options...)
+		if err := s.aof.append(args); err != nil {
+			return "could not persist SET to AOF: " + err.Error()
+		}
+	}
+	delete(s.lists, key)
+	delete(s.streams, key)
+	delete(s.sortedSets, key)
+	s.strings[key] = item
+	s.markKeyModified(key)
+	s.propagateSet(command{key: key, val: item.val, values: options})
+	return ""
 }
 
 func (item entry) expired(now time.Time) bool {
