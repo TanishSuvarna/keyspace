@@ -44,6 +44,7 @@ const (
 	cmdPublish
 	cmdSortedSet
 	cmdBitmap
+	cmdStrlen
 	cmdClearBitmap
 	cmdPubSubReply
 	cmdUnsubscribe
@@ -202,6 +203,13 @@ func (s *storeState) execute(cmd command) {
 		result := s.executeBitmap(cmd.values)
 		result.replication = s.replication
 		cmd.reply <- result
+    case cmdStrlen:
+        item, ok := s.bitmapSource(cmd.values[1])
+        if !ok {
+            cmd.reply <- reply{err: wrongTypeError}
+            break
+        }
+        cmd.reply <- reply{integer: int64(len(item.val))}
 	case cmdSet:
 		item := entry{val: cmd.val}
 		if cmd.ttl > 0 {

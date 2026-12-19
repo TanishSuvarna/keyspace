@@ -158,6 +158,8 @@ func executeCommand(w io.Writer, store *Store, args []string) {
 			return
 		}
 		writeArray(w, store.request(command{kind: cmdKeys}).values)
+	case "strlen":
+        handleStrlen(w, store, args)
 	case "echo":
 		if len(args) < 2 {
 			writeArgumentError(w, name)
@@ -356,4 +358,25 @@ func parseSetTTL(args []string) (time.Duration, error) {
 	}
 
 	return ttl, nil
+}
+
+func handleStrlen(w io.Writer, store *Store, args []string) {
+    if len(args) != 2 {
+        writeArgumentError(w, "strlen")
+        return
+    }
+
+    result := store.request(command{
+        kind:   cmdStrlen,
+        values: args,
+    })
+
+    switch result.err {
+    case wrongTypeError:
+        _, _ = io.WriteString(w, "-"+wrongTypeError+"\r\n")
+    case "":
+        writeInteger(w, result.integer)
+    default:
+        writeError(w, result.err)
+    }
 }
