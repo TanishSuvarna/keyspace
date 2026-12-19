@@ -22,11 +22,11 @@ func handleBitmap(w io.Writer, store *Store, args []string) {
 			writeArgumentError(w, name)
 			return
 		}
-	case "bitcount":
-		if len(args) != 2 {
-			writeArgumentError(w, name)
-			return
-		}
+    case "bitcount":
+        if len(args) != 2 && len(args) != 4 {
+            writeArgumentError(w, name)
+            return
+        }
 	case "bitop":
 		if len(args) < 4 {
 			writeArgumentError(w, name)
@@ -66,14 +66,41 @@ func (s *storeState) executeBitmap(args []string) reply {
 	if !ok {
 		return reply{err: wrongTypeError}
 	}
-	if name == "bitcount" {
-		var count int64
-		// Index raw bytes, not Unicode code points.
-		for i := 0; i < len(item.val); i++ {
-			count += int64(bits.OnesCount8(item.val[i]))
-		}
-		return reply{integer: count}
-	}
+    if name == "bitcount" {
+        length := int64(len(item.val))
+        start, end := int64(0), length-1
+
+        if len(args) == 4 {
+            var err error
+
+            start, err = strconv.ParseInt(args[2], 10, 64)
+            if err != nil || start < 0 {
+                return reply{err: "value is not an integer or out of range"}
+            }
+
+            end, err = strconv.ParseInt(args[3], 10, 64)
+            if err != nil || end < 0 {
+                return reply{err: "value is not an integer or out of range"}
+            }
+        }
+
+        // Clamp end to the last available byte.
+        end = min(end, length-1)
+
+        // Handle missing keys and invalid ranges.
+        if length == 0 || start >= length || start > end {
+            return reply{integer: 0}
+        }
+
+        var count int64
+
+        // Both start and end are inclusive byte indexes.
+        for i := start; i <= end; i++ {
+            count += int64(bits.OnesCount8(item.val[i]))
+        }
+
+        return reply{integer: count}
+    }
 
 	// Redis numbers bits from the most significant bit of the first byte.
 	offset, err := strconv.ParseUint(args[2], 10, 32)
