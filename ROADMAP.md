@@ -9,7 +9,7 @@ The current priority is geospatial commands. Store 52-bit geohashes as scores in
 | F01 | Nine bitmap stages | Implemented locally. Submission results unverified. |
 | F02 | Inclusive byte ranges for `BITCOUNT` | Complete |
 | F03 | `BITOP XOR` and `BITOP NOT` | Pending. Only AND and OR are supported. |
-| F04 | Geospatial indexing and commands | Design in progress. Implementation pending. |
+| F04 | Geospatial indexing and commands | GEOADD implemented locally. Position, distance and search commands pending. |
 | F05 | Authentication | Pending |
 
 ## Architecture and correctness
@@ -29,6 +29,7 @@ The current priority is geospatial commands. Store 52-bit geohashes as scores in
 | P03 | Combine a member lookup map with a skip list that tracks spans for rank and range queries. |
 | P04 | After P03, use geohash score ranges to narrow spatial searches before checking exact distances. |
 | P05 | Compare throughput, latency, memory use, replication lag and recovery time against Redis and earlier Keyspace versions. |
+| P06 | Benchmark mask-based bit spreading (Approach B) against the 26-iteration GEOADD loop. Verify identical scores, including coordinate boundaries, before switching. |
 
 ### Sorted set targets for P03
 

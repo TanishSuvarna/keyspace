@@ -23,42 +23,24 @@ func (s *storeState) executeSortedSet(w io.Writer, args []string) {
 	}
 	members := s.sortedSets[key]
 	switch name {
+	case "geoadd":
+		s.geoAdd(w, key, args[2:])
 	case "zadd":
 		if len(args) < 4 || len(args)%2 != 0 {
 			writeArgumentError(w, name)
 			return
 		}
 		// Validate every score before changing the set.
-		scores := make([]float64, 0, (len(args)-2)/2)
+		entries := make([]scoredMember, 0, (len(args)-2)/2)
 		for i := 2; i < len(args); i += 2 {
 			score, err := strconv.ParseFloat(args[i], 64)
 			if err != nil || math.IsNaN(score) {
 				writeError(w, "value is not a valid float")
 				return
 			}
-			scores = append(scores, score)
+			entries = append(entries, scoredMember{args[i+1], score})
 		}
-		if members == nil {
-			members = make(map[string]float64)
-			s.sortedSets[key] = members
-		}
-		var added int64
-		changed := false
-		for i, score := range scores {
-			member := args[3+2*i]
-			oldScore, exists := members[member]
-			if !exists {
-				added++
-			}
-			if !exists || oldScore != score {
-				changed = true
-				members[member] = score
-			}
-		}
-		if changed {
-			s.markKeyModified(key)
-		}
-		writeInteger(w, added)
+		writeInteger(w, s.addScores(key, entries, addOptions{}))
 	case "zrank":
 		if len(args) != 3 {
 			writeArgumentError(w, name)
@@ -151,4 +133,39 @@ func orderedMembers(members map[string]float64) []string {
 		return strings.Compare(a, b)
 	})
 	return names
+}
+
+type scoredMember struct {
+	member string
+	score  float64
+}
+
+type addOptions struct{ nx, xx, ch bool }
+
+// Apply a fully validated batch in order, including repeated members.
+func (s *storeState) addScores(key string, entries []scoredMember, opts addOptions) int64 {
+	members := s.sortedSets[key]
+	var added, changed int64
+	for _, e := range entries {
+		old, exists := members[e.member]
+		if exists && (opts.nx || old == e.score) || !exists && opts.xx {
+			continue
+		}
+		if members == nil {
+			members = make(map[string]float64)
+			s.sortedSets[key] = members
+		}
+		if !exists {
+			added++
+		}
+		members[e.member] = e.score
+		changed++
+	}
+	if changed > 0 {
+		s.markKeyModified(key)
+	}
+	if opts.ch {
+		return changed
+	}
+	return added
 }

@@ -1,0 +1,85 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"math"
+	"strconv"
+	"strings"
+)
+
+const maxLatitude = 85.05112878
+
+func geoScore(lon, lat float64) float64 {
+	// Divide each axis into 2^26 cells.
+	const scale = 1 << 26
+
+	// Normalize longitude from [-180, 180] to [0, 1], then scale it
+	// to a cell index. Converting to uint64 drops the fractional part.
+	x := uint64((lon + 180) / 360 * scale)
+
+	// Do the same for latitude using Redis's narrower latitude range.
+	y := uint64((lat + maxLatitude) / (2 * maxLatitude) * scale)
+
+	// At the upper limit, the index equals 2^26. Preserve bit 26
+	// because the loop below only reads bits 25 through 0.
+	lonHigh := x >> 26
+	latHigh := y >> 26
+	hash := (lonHigh << 1) | latHigh
+
+	// Read the most significant bits first. Each pair picks a quadrant
+	// within the region selected by the preceding pairs.
+	for i := 25; i >= 0; i-- {
+		lonBit := (x >> i) & 1
+		latBit := (y >> i) & 1
+
+		// Make room for two bits, then append longitude and latitude.
+		hash = hash << 2
+		hash = hash | (lonBit << 1) | latBit
+	}
+
+	// Sorted sets store scores as float64.
+	return float64(hash)
+}
+
+func (s *storeState) geoAdd(w io.Writer, key string, args []string) {
+	var opts addOptions
+options:
+	for len(args) > 0 {
+		switch strings.ToUpper(args[0]) {
+		case "NX":
+			opts.nx = true
+		case "XX":
+			opts.xx = true
+		case "CH":
+			opts.ch = true
+		default:
+			break options
+		}
+		args = args[1:]
+	}
+	if opts.nx && opts.xx {
+		writeError(w, "XX and NX options at the same time are not compatible")
+		return
+	}
+	if len(args) == 0 || len(args)%3 != 0 {
+		writeArgumentError(w, "geoadd")
+		return
+	}
+	entries := make([]scoredMember, 0, len(args)/3)
+	for len(args) > 0 {
+		lon, lonErr := strconv.ParseFloat(args[0], 64)
+		lat, latErr := strconv.ParseFloat(args[1], 64)
+		if lonErr != nil || latErr != nil || math.IsNaN(lon) || math.IsNaN(lat) {
+			writeError(w, "value is not a valid float")
+			return
+		}
+		if math.Abs(lon) > 180 || math.Abs(lat) > maxLatitude {
+			writeError(w, fmt.Sprintf("invalid longitude,latitude pair %f,%f", lon, lat))
+			return
+		}
+		entries = append(entries, scoredMember{args[2], geoScore(lon, lat)})
+		args = args[3:]
+	}
+	writeInteger(w, s.addScores(key, entries, opts))
+}
