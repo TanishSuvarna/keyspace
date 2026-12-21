@@ -1,6 +1,6 @@
 # Keyspace roadmap
 
-The current priority is geospatial commands. Store 52-bit geohashes as scores in the existing sorted set. Defer changes to the sorted set implementation until the performance review.
+Authentication is next. The geospatial commands use the existing sorted sets. Indexed radius searches remain planned under P04.
 
 ## Features
 
@@ -9,8 +9,17 @@ The current priority is geospatial commands. Store 52-bit geohashes as scores in
 | F01 | Nine bitmap stages | Implemented locally. Submission results unverified. |
 | F02 | Inclusive byte ranges for `BITCOUNT` | Complete |
 | F03 | `BITOP XOR` and `BITOP NOT` | Pending. Only AND and OR are supported. |
-| F04 | Geospatial indexing and commands | GEOADD implemented locally. Position, distance and search commands pending. |
+| F04 | Geospatial commands | Complete for the CodeCrafters stages. See supported operations below. |
 | F05 | Authentication | Pending |
+
+### Completed geospatial commands
+
+| Command | Supported operations |
+| --- | --- |
+| `GEOADD` | Store or update locations as geohash scores, with `NX`, `XX` and `CH` options. |
+| `GEOPOS` | Decode coordinates for multiple members in request order. Return null for missing members. |
+| `GEODIST` | Calculate great-circle distance in meters, kilometers, miles or feet. |
+| `GEOSEARCH` | Find members within a radius using `FROMLONLAT` and `BYRADIUS`. The current implementation scans all members. |
 
 ## Architecture and correctness
 
@@ -63,7 +72,7 @@ N is the number of members in the set and M is the number returned.
 
 ## Execution order
 
-1. Implement geospatial commands using existing sorted sets.
+1. Completed geospatial commands using existing sorted sets.
 2. Add authentication, verify bitmap submissions and finish remaining bitmap operations.
 3. Fix replication and persistence limitations.
 4. Review command performance and complexity.
