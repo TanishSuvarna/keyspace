@@ -48,6 +48,9 @@ const (
 	cmdClearBitmap
 	cmdPubSubReply
 	cmdUnsubscribe
+	cmdDefaultLogin
+	cmdGetPasswords
+	cmdAddPasswords
 )
 
 type entry struct {
@@ -76,6 +79,8 @@ type streamEntry struct {
 
 // kind selects the operation and determines which arguments it reads.
 type command struct {
+	username string // Connection identity for commands executed inside EXEC.
+
 	kind    cmdKind
 	key     string
 	val     string
@@ -102,7 +107,8 @@ type command struct {
 
 // Store serializes access to the in-memory data through its command channel.
 type Store struct {
-	cmds chan command // Shared inbox for requests from connection goroutines.
+	username string       // Belongs to this connection, never shared database state.
+	cmds     chan command // Shared inbox for requests from connection goroutines.
 	// direct is only used while executing a transaction on the store goroutine.
 	direct *storeState
 	// writeOffset belongs to the client (or the current EXEC batch).
@@ -111,6 +117,9 @@ type Store struct {
 
 // Only Store.loop accesses this state.
 type storeState struct {
+	// Only the default user is supported. No hashes means nopass.
+	passwordHashes []string
+
 	config         persistenceConfig
 	sortedSets     map[string]map[string]float64
 	subscribers    map[string]map[*pubSubClient]struct{}
@@ -144,7 +153,7 @@ func NewStore(cleanupInterval time.Duration, replicationRole string, config pers
 		}
 		state.aof = aof
 	}
-	s := &Store{cmds: make(chan command)}
+	s := &Store{cmds: make(chan command), username: defaultUsername}
 	go s.loop(cleanupInterval, state)
 	return s, nil
 }
@@ -165,6 +174,18 @@ func (s *Store) loop(cleanupInterval time.Duration, state *storeState) {
 
 func (s *storeState) execute(cmd command) {
 	switch cmd.kind {
+	case cmdDefaultLogin:
+		cmd.reply <- reply{ok: len(s.passwordHashes) == 0}
+	case cmdGetPasswords:
+		// The list is append-only. Existing hashes never change.
+		cmd.reply <- reply{values: s.passwordHashes}
+	case cmdAddPasswords:
+		for _, hash := range cmd.values {
+			if !matchesPassword(s.passwordHashes, hash) {
+				s.passwordHashes = append(s.passwordHashes, hash)
+			}
+		}
+		cmd.reply <- reply{}
 	case cmdSubscribe:
 		if cmd.subscriber.closed {
 			cmd.reply <- reply{}
@@ -271,7 +292,7 @@ func (s *storeState) execute(cmd command) {
 		// Each existing command handler appends one RESP value to the EXEC array.
 		_, _ = fmt.Fprintf(&response, "*%d\r\n", len(cmd.queued))
 		offset := cmd.offset
-		store := &Store{direct: s, writeOffset: &offset}
+		store := &Store{direct: s, writeOffset: &offset, username: cmd.username}
 		for _, args := range cmd.queued {
 			executeCommand(&response, store, args)
 		}
@@ -594,7 +615,7 @@ func (s *Store) request(cmd command) reply {
 }
 
 func (s *Store) Exec(queued [][]string, watch *transactionWatch) string {
-	result := s.request(command{kind: cmdExec, queued: queued, watch: watch, offset: s.lastWriteOffset()})
+	result := s.request(command{kind: cmdExec, queued: queued, watch: watch, offset: s.lastWriteOffset(), username: s.username})
 	if s.writeOffset != nil {
 		*s.writeOffset = result.integer
 	}

@@ -15,6 +15,10 @@ func handleClient(conn net.Conn, store *Store) {
 	defer conn.Close()
 	var writeOffset int64
 	store = &Store{cmds: store.cmds, writeOffset: &writeOffset}
+	// A later password change affects new connections, not existing sessions.
+	if store.request(command{kind: cmdDefaultLogin}).ok {
+		store.username = defaultUsername
+	}
 	reader := bufio.NewReader(conn)
 	// A nil queue means ordinary command processing. MULTI starts an empty queue.
 	var queued [][]string
@@ -40,6 +44,11 @@ func handleClient(conn net.Conn, store *Store) {
 			continue
 		}
 		name := strings.ToLower(args[0])
+		// Check before MULTI, subscriptions and replication can take over.
+		if store.username == "" && name != "auth" {
+			_, _ = io.WriteString(conn, "-NOAUTH Authentication required.\r\n")
+			continue
+		}
 		if subscriber != nil {
 			stillSubscribed, connected := subscriber.handleCommand(store, name, args)
 			if !connected {
@@ -122,6 +131,10 @@ func handleClient(conn net.Conn, store *Store) {
 func executeCommand(w io.Writer, store *Store, args []string) {
 	name := strings.ToLower(args[0])
 	switch name {
+	case "acl":
+		handleACL(w, store, args)
+	case "auth":
+		handleAuth(w, store, args)
 	case "unwatch":
 		// EXEC clears the watches before running queued commands.
 		if len(args) != 1 {
