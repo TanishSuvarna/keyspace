@@ -133,7 +133,7 @@ func executeCommand(w io.Writer, store *Store, args []string) {
 		writeSimpleString(w, "PONG")
 	case "setbit", "getbit", "bitcount", "bitop":
 		handleBitmap(w, store, args)
-	case "geoadd", "geopos", "zadd", "zrank", "zrange", "zcard", "zscore", "zrem":
+	case "geoadd", "geopos", "geodist", "zadd", "zrank", "zrange", "zcard", "zscore", "zrem":
 		result := store.request(command{kind: cmdSortedSet, values: args})
 		_, _ = io.WriteString(w, result.val)
 	case "publish":

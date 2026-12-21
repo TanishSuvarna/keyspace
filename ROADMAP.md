@@ -50,6 +50,7 @@ N is the number of members in the set and M is the number returned.
 | L02 | Review Go concepts beyond goroutines and channels using Keyspace examples. |
 | L03 | Study how Redis implements each supported data type and command. |
 | L04 | Collect technical questions and answers in a revision guide for interview preparation. |
+| L05 | Walk through `geoDistance` using Palermo and Catania. Explain how the Haversine formula converts coordinates to a central angle and why multiplying by Earth's radius gives the distance along the surface. |
 
 ## Documentation and deployment
 

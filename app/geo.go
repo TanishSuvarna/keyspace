@@ -11,6 +11,55 @@ import (
 const maxLatitude = 85.05112878
 const geoScale = 1 << 26
 
+// geoDistance returns the great-circle distance in meters for coordinates in degrees.
+func geoDistance(lon1, lat1, lon2, lat2 float64) float64 {
+	const earthRadius = 6372797.560856 // Redis's spherical Earth model
+	const radians = math.Pi / 180
+
+	// Haversine formula. Meridians converge toward the poles, so the
+	// longitude term depends on the latitudes of both points.
+	sinLat := math.Sin((lat2 - lat1) * radians / 2)
+	sinLon := math.Sin((lon2 - lon1) * radians / 2)
+	a := sinLat*sinLat + math.Cos(lat1*radians)*math.Cos(lat2*radians)*sinLon*sinLon
+
+	// Rounding can push a just above 1 for points on opposite sides of Earth.
+	angle := 2 * math.Asin(math.Sqrt(min(1, a)))
+	return earthRadius * angle
+}
+
+func writeGeoDistance(w io.Writer, members map[string]float64, args []string) {
+	if len(args) != 2 && len(args) != 3 {
+		writeArgumentError(w, "geodist")
+		return
+	}
+	metersPerUnit := 1.0
+	if len(args) == 3 {
+		switch strings.ToLower(args[2]) {
+		case "m":
+		case "km":
+			metersPerUnit = 1000
+		case "ft":
+			metersPerUnit = 0.3048
+		case "mi":
+			metersPerUnit = 1609.34
+		default:
+			writeError(w, "unsupported unit provided. please use M, KM, FT, MI")
+			return
+		}
+	}
+
+	first, firstOK := members[args[0]]
+	second, secondOK := members[args[1]]
+	if !firstOK || !secondOK {
+		_, _ = io.WriteString(w, "$-1\r\n")
+		return
+	}
+	lon1, lat1 := geoCoordinates(first)
+	lon2, lat2 := geoCoordinates(second)
+	distance := geoDistance(lon1, lat1, lon2, lat2) / metersPerUnit
+	writeBulkString(w, strconv.FormatFloat(distance, 'f', 4, 64))
+}
+
 func geoScore(lon, lat float64) float64 {
 	// Normalize longitude from [-180, 180] to [0, 1], then scale it
 	// to a cell index. Converting to uint64 drops the fractional part.
