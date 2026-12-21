@@ -10,21 +10,83 @@ import (
 
 const maxLatitude = 85.05112878
 const geoScale = 1 << 26
+const earthRadius = 6372797.560856 // Redis's spherical Earth model, in meters
+const radians = math.Pi / 180
+
+// Return the squared sine of half the central angle between two points.
+// A radius search can reuse the center latitude's cosine across all members.
+func haversine(deltaLon, deltaLat, cosLat1, lat2 float64) float64 {
+	sinLat := math.Sin(deltaLat * radians / 2)
+	sinLon := math.Sin(deltaLon * radians / 2)
+	return min(1, sinLat*sinLat+cosLat1*math.Cos(lat2*radians)*sinLon*sinLon)
+}
 
 // geoDistance returns the great-circle distance in meters for coordinates in degrees.
 func geoDistance(lon1, lat1, lon2, lat2 float64) float64 {
-	const earthRadius = 6372797.560856 // Redis's spherical Earth model
-	const radians = math.Pi / 180
-
-	// Haversine formula. Meridians converge toward the poles, so the
-	// longitude term depends on the latitudes of both points.
-	sinLat := math.Sin((lat2 - lat1) * radians / 2)
-	sinLon := math.Sin((lon2 - lon1) * radians / 2)
-	a := sinLat*sinLat + math.Cos(lat1*radians)*math.Cos(lat2*radians)*sinLon*sinLon
-
-	// Rounding can push a just above 1 for points on opposite sides of Earth.
-	angle := 2 * math.Asin(math.Sqrt(min(1, a)))
+	a := haversine(lon2-lon1, lat2-lat1, math.Cos(lat1*radians), lat2)
+	angle := 2 * math.Asin(math.Sqrt(a))
 	return earthRadius * angle
+}
+
+func geoUnitMeters(unit string) float64 {
+	switch strings.ToLower(unit) {
+	case "m":
+		return 1
+	case "km":
+		return 1000
+	case "ft":
+		return 0.3048
+	case "mi":
+		return 1609.34
+	}
+	return 0
+}
+
+const invalidGeoUnit = "unsupported unit provided. please use M, KM, FT, MI"
+
+func writeGeoSearch(w io.Writer, members map[string]float64, args []string) {
+	if len(args) != 6 || !strings.EqualFold(args[0], "fromlonlat") || !strings.EqualFold(args[3], "byradius") {
+		writeError(w, "syntax error")
+		return
+	}
+	lon, lat, ok := parseGeoPoint(w, args[1], args[2])
+	if !ok {
+		return
+	}
+	radius, err := strconv.ParseFloat(args[4], 64)
+	if err != nil || math.IsNaN(radius) || math.IsInf(radius, 0) {
+		writeError(w, "need numeric radius")
+		return
+	}
+	if radius < 0 {
+		writeError(w, "radius cannot be negative")
+		return
+	}
+	unit := geoUnitMeters(args[5])
+	if unit == 0 {
+		writeError(w, invalidGeoUnit)
+		return
+	}
+
+	// Beyond half Earth's circumference every point is in range.
+	// Clamp here because sine starts decreasing past pi/2.
+	angle := min(math.Pi, radius*unit/earthRadius)
+	maxLatDelta := angle / radians
+	sinHalf := math.Sin(angle / 2)
+	threshold := sinHalf * sinHalf
+	cosLat := math.Cos(lat * radians)
+	var matches []string
+	for name, score := range members {
+		x, y := geoCoordinates(score)
+		// Even along the same meridian this latitude would be too far away.
+		if math.Abs(y-lat) > maxLatDelta {
+			continue
+		}
+		if haversine(x-lon, y-lat, cosLat, y) <= threshold {
+			matches = append(matches, name)
+		}
+	}
+	_ = writeArray(w, matches)
 }
 
 func writeGeoDistance(w io.Writer, members map[string]float64, args []string) {
@@ -34,16 +96,9 @@ func writeGeoDistance(w io.Writer, members map[string]float64, args []string) {
 	}
 	metersPerUnit := 1.0
 	if len(args) == 3 {
-		switch strings.ToLower(args[2]) {
-		case "m":
-		case "km":
-			metersPerUnit = 1000
-		case "ft":
-			metersPerUnit = 0.3048
-		case "mi":
-			metersPerUnit = 1609.34
-		default:
-			writeError(w, "unsupported unit provided. please use M, KM, FT, MI")
+		metersPerUnit = geoUnitMeters(args[2])
+		if metersPerUnit == 0 {
+			writeError(w, invalidGeoUnit)
 			return
 		}
 	}
@@ -149,18 +204,26 @@ options:
 	}
 	entries := make([]scoredMember, 0, len(args)/3)
 	for len(args) > 0 {
-		lon, lonErr := strconv.ParseFloat(args[0], 64)
-		lat, latErr := strconv.ParseFloat(args[1], 64)
-		if lonErr != nil || latErr != nil || math.IsNaN(lon) || math.IsNaN(lat) {
-			writeError(w, "value is not a valid float")
-			return
-		}
-		if math.Abs(lon) > 180 || math.Abs(lat) > maxLatitude {
-			writeError(w, fmt.Sprintf("invalid longitude,latitude pair %f,%f", lon, lat))
+		lon, lat, ok := parseGeoPoint(w, args[0], args[1])
+		if !ok {
 			return
 		}
 		entries = append(entries, scoredMember{args[2], geoScore(lon, lat)})
 		args = args[3:]
 	}
 	writeInteger(w, s.addScores(key, entries, opts))
+}
+
+func parseGeoPoint(w io.Writer, longitude, latitude string) (float64, float64, bool) {
+	lon, lonErr := strconv.ParseFloat(longitude, 64)
+	lat, latErr := strconv.ParseFloat(latitude, 64)
+	if lonErr != nil || latErr != nil || math.IsNaN(lon) || math.IsNaN(lat) {
+		writeError(w, "value is not a valid float")
+		return 0, 0, false
+	}
+	if math.Abs(lon) > 180 || math.Abs(lat) > maxLatitude {
+		writeError(w, fmt.Sprintf("invalid longitude,latitude pair %f,%f", lon, lat))
+		return 0, 0, false
+	}
+	return lon, lat, true
 }

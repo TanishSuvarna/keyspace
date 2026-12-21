@@ -29,6 +29,8 @@ func (s *storeState) executeSortedSet(w io.Writer, args []string) {
 		writeGeoPositions(w, members, args[2:])
 	case "geodist":
 		writeGeoDistance(w, members, args[2:])
+	case "geosearch":
+		writeGeoSearch(w, members, args[2:])
 	case "zadd":
 		if len(args) < 4 || len(args)%2 != 0 {
 			writeArgumentError(w, name)
