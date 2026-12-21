@@ -1,6 +1,6 @@
 # Keyspace roadmap
 
-Authentication is next. The geospatial commands use the existing sorted sets. Indexed radius searches remain planned under P04.
+The eight default-user authentication stages are complete. The geospatial commands use the existing sorted sets. Indexed radius searches remain planned under P04.
 
 ## Features
 
@@ -10,7 +10,7 @@ Authentication is next. The geospatial commands use the existing sorted sets. In
 | F02 | Inclusive byte ranges for `BITCOUNT` | Complete |
 | F03 | `BITOP XOR` and `BITOP NOT` | Pending. Only AND and OR are supported. |
 | F04 | Geospatial commands | Complete for the CodeCrafters stages. See supported operations below. |
-| F05 | Authentication | Pending |
+| F05 | Default-user authentication | Complete. Supports `ACL WHOAMI`, `ACL GETUSER`, password setup with `ACL SETUSER`, and per-connection `AUTH`. |
 
 ### Completed geospatial commands
 
@@ -73,7 +73,7 @@ N is the number of members in the set and M is the number returned.
 ## Execution order
 
 1. Completed geospatial commands using existing sorted sets.
-2. Add authentication, verify bitmap submissions and finish remaining bitmap operations.
+2. Completed default-user authentication. Verify bitmap submissions and finish remaining bitmap operations.
 3. Fix replication and persistence limitations.
 4. Review command performance and complexity.
 5. Optimize sorted sets, bitmap updates and geospatial searches.
