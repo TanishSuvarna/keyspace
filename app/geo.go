@@ -9,17 +9,15 @@ import (
 )
 
 const maxLatitude = 85.05112878
+const geoScale = 1 << 26
 
 func geoScore(lon, lat float64) float64 {
-	// Divide each axis into 2^26 cells.
-	const scale = 1 << 26
-
 	// Normalize longitude from [-180, 180] to [0, 1], then scale it
 	// to a cell index. Converting to uint64 drops the fractional part.
-	x := uint64((lon + 180) / 360 * scale)
+	x := uint64((lon + 180) / 360 * geoScale)
 
 	// Do the same for latitude using Redis's narrower latitude range.
-	y := uint64((lat + maxLatitude) / (2 * maxLatitude) * scale)
+	y := uint64((lat + maxLatitude) / (2 * maxLatitude) * geoScale)
 
 	// At the upper limit, the index equals 2^26. Preserve bit 26
 	// because the loop below only reads bits 25 through 0.
@@ -40,6 +38,40 @@ func geoScore(lon, lat float64) float64 {
 
 	// Sorted sets store scores as float64.
 	return float64(hash)
+}
+
+func geoCoordinates(score float64) (lon, lat float64) {
+	hash := uint64(score)
+	var x, y uint64
+	// Read each pair backwards, including the extra upper-bound pair.
+	for i := 0; i <= 26; i++ {
+		latBit := hash & 1
+		lonBit := (hash >> 1) & 1
+		x |= lonBit << i
+		y |= latBit << i
+		hash >>= 2
+	}
+
+	// Encoding discarded the position within the cell. Return its center,
+	// keeping the inclusive upper boundaries inside the supported range.
+	lon = (float64(x)+0.5)/geoScale*360 - 180
+	lat = (float64(y)+0.5)/geoScale*(2*maxLatitude) - maxLatitude
+	return min(lon, 180), min(lat, maxLatitude)
+}
+
+func writeGeoPositions(w io.Writer, members map[string]float64, names []string) {
+	_, _ = fmt.Fprintf(w, "*%d\r\n", len(names))
+	for _, name := range names {
+		score, ok := members[name]
+		if !ok {
+			_, _ = io.WriteString(w, "*-1\r\n")
+			continue
+		}
+		lon, lat := geoCoordinates(score)
+		_, _ = io.WriteString(w, "*2\r\n")
+		writeBulkString(w, strconv.FormatFloat(lon, 'f', -1, 64))
+		writeBulkString(w, strconv.FormatFloat(lat, 'f', -1, 64))
+	}
 }
 
 func (s *storeState) geoAdd(w io.Writer, key string, args []string) {

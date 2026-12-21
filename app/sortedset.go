@@ -25,6 +25,8 @@ func (s *storeState) executeSortedSet(w io.Writer, args []string) {
 	switch name {
 	case "geoadd":
 		s.geoAdd(w, key, args[2:])
+	case "geopos":
+		writeGeoPositions(w, members, args[2:])
 	case "zadd":
 		if len(args) < 4 || len(args)%2 != 0 {
 			writeArgumentError(w, name)
